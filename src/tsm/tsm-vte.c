@@ -5198,7 +5198,7 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int
 		}
 
 		reply_flags = (button | modifiers) + 0x20;
-		snprintf((char *) &buffer, sizeof(buffer), "\e[M%c%c%c", reply_flags, cell_x, cell_y);
+		snprintf((char *) &buffer, sizeof(buffer), ESC "[M%c%c%c", reply_flags, cell_x, cell_y);
 
 		vte_write(vte, buffer, strlen(buffer));
 		return true;
@@ -5215,7 +5215,7 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int
 			vte->mouse_last_row = cell_y;
 		}
 
-		snprintf((char *) &buffer, sizeof(buffer), "\e[<%d;%d;%d%c", reply_flags, cell_x, cell_y,
+		snprintf((char *) &buffer, sizeof(buffer), ESC "[<%d;%d;%d%c", reply_flags, cell_x, cell_y,
 				 pressed ? 'M' : 'm');
 
 		vte_write(vte, buffer, strlen(buffer));
@@ -5226,7 +5226,7 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int
 			pressed = true;
 		}
 
-		snprintf((char *) &buffer, sizeof(buffer), "\e[<%d;%d;%d%c", reply_flags, pixel_x, pixel_y,
+		snprintf((char *) &buffer, sizeof(buffer), ESC "[<%d;%d;%d%c", reply_flags, pixel_x, pixel_y,
 				 pressed ? 'M' : 'm');
 
 		vte_write(vte, buffer, strlen(buffer));

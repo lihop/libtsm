@@ -67,12 +67,12 @@ static inline void shl_dlist__link(struct shl_dlist *prev, struct shl_dlist *nex
 
 static inline void shl_dlist_link(struct shl_dlist *head, struct shl_dlist *n)
 {
-	return shl_dlist__link(head, head->next, n);
+	shl_dlist__link(head, head->next, n);
 }
 
 static inline void shl_dlist_link_tail(struct shl_dlist *head, struct shl_dlist *n)
 {
-	return shl_dlist__link(head->prev, head, n);
+	shl_dlist__link(head->prev, head, n);
 }
 
 static inline void shl_dlist__unlink(struct shl_dlist *prev, struct shl_dlist *next)

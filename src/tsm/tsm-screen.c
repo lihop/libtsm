@@ -64,7 +64,9 @@
 #include "libtsm.h"
 #include "libtsm-int.h"
 #include "shl-llog.h"
+#ifndef _MSC_VER
 #include "shl-macro.h"
+#endif
 #include "shl_dlist.h"
 
 #define LLOG_SUBSYSTEM "tsm-screen"

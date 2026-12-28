@@ -385,3 +385,57 @@ int tsm_screen_selection_copy(struct tsm_screen *con, char **out)
 
 	return pos;
 }
+
+static unsigned int copy_all_line(struct line *line, unsigned int width, char *buf)
+{
+	unsigned int i, end;
+	char *pos = buf;
+
+	end = calc_line_len(line);
+	if (end > width)
+		end = width;
+
+	for (i = 0; i < end; i++) {
+		if (line->cells[i].ch != '\0')
+			pos += tsm_ucs4_to_utf8(line->cells[i].ch, pos);
+	}
+
+	pos += tsm_ucs4_to_utf8('\n', pos);
+	return pos - buf;
+}
+
+SHL_EXPORT
+int tsm_screen_copy_all(struct tsm_screen *con, char **out)
+{
+	struct shl_dlist *iter;
+	struct line *line;
+	size_t len = 1;
+	unsigned int i;
+	char *str, *pos;
+
+	if (!con || !out)
+		return -EINVAL;
+
+	shl_dlist_for_each(iter, &con->sb.list) {
+		line = shl_dlist_entry(iter, struct line, list);
+		len += (size_t)line->size * 4 + 1;
+	}
+	len += (size_t)con->size_y * ((size_t)con->size_x * 4 + 1);
+
+	str = malloc(len);
+	if (!str)
+		return -ENOMEM;
+	pos = str;
+
+	shl_dlist_for_each(iter, &con->sb.list) {
+		line = shl_dlist_entry(iter, struct line, list);
+		pos += copy_all_line(line, line->size, pos);
+	}
+
+	for (i = 0; i < con->size_y; i++)
+		pos += copy_all_line(con->lines[i], con->size_x, pos);
+
+	*pos = '\0';
+	*out = str;
+	return pos - str;
+}

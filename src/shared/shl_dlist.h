@@ -38,11 +38,8 @@
 
 /* miscellaneous */
 
-#define shl_offsetof(pointer, type, member)                                                        \
-	({                                                                                         \
-		const typeof(((type *)0)->member) *__ptr = (pointer);                              \
-		(type *)(((char *)__ptr) - offsetof(type, member));                                \
-	})
+#define shl_offsetof(pointer, type, member) \
+	((type *)(((char *)(pointer)) - offsetof(type, member)))
 
 /* double linked list */
 
@@ -102,11 +99,14 @@ static inline bool shl_dlist_empty(struct shl_dlist *head)
 
 #define shl_dlist_last(head, type, member) shl_dlist_entry((head)->prev, type, member)
 
+#define shl_dlist_container(node, iter, member) \
+	((void *)(((char *)(node)) - ((char *)&(iter)->member - (char *)(iter))))
+
 #define shl_dlist_next(iter, head, member) \
-	((iter)->member.next == (head) ? NULL : shl_dlist_entry((iter)->member.next, typeof(*iter), list))
+	((iter)->member.next == (head) ? NULL : shl_dlist_container((iter)->member.next, iter, member))
 
 #define shl_dlist_prev(iter, head, member) \
-	((iter)->member.prev == (head) ? NULL : shl_dlist_entry((iter)->member.prev, typeof(*iter), list))
+	((iter)->member.prev == (head) ? NULL : shl_dlist_container((iter)->member.prev, iter, member))
 
 #define shl_dlist_for_each(iter, head) for (iter = (head)->next; iter != (head); iter = iter->next)
 

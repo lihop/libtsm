@@ -117,7 +117,13 @@ static void screen_cell_init_generic(struct tsm_screen *con, struct cell *cell, 
 	cell->ch = 0;
 	cell->width = 1;
 	cell->age = con->age_cnt;
-	memcpy(&cell->attr, &con->def_attr, sizeof(cell->attr));
+
+	memcpy(&cell->attr, attr, sizeof(cell->attr));
+}
+
+void screen_cell_init(struct tsm_screen *con, struct cell *cell)
+{
+	screen_cell_init_generic(con, cell, &con->def_attr);
 }
 
 static int line_new(struct tsm_screen *con, struct line **out,

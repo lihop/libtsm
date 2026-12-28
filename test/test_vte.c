@@ -164,14 +164,151 @@ START_TEST(test_vte_custom_palette)
 }
 END_TEST
 
+static bool write_cb_called = false;
+
 static void checking_write_cb(struct tsm_vte *vte, const char *u8, size_t len, void *data)
 {
+	write_cb_called = true;
+
 	ck_assert_ptr_ne(vte, NULL);
 	ck_assert_ptr_ne(u8, NULL);
 	ck_assert_uint_gt(len, 0);
 
 	ck_assert_mem_eq(u8, data, len);
 }
+
+static void checked_vte_input(struct tsm_vte *vte, const char *u8, size_t len)
+{
+	write_cb_called = false;
+	tsm_vte_input(vte, u8, len);
+	ck_assert(write_cb_called);
+}
+
+START_TEST(test_vte_osc_query)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	int r;
+	char expected_output[32];
+	const char *input;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, checking_write_cb, expected_output, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_set_custom_palette(vte, test_palette);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_set_palette(vte, "custom");
+	ck_assert_int_eq(r, 0);
+
+	// query foreground, end_seq = BEL
+	input = "\e]10;?\x07";
+	strcpy(expected_output, "\e]10;rgb:1010/2222/3434\x07");
+	checked_vte_input(vte, input, strlen(input));
+
+	// query foreground, end_seq = ST
+	input = "\e]10;?\e\\";
+	strcpy(expected_output, "\e]10;rgb:1010/2222/3434\e\\");
+	checked_vte_input(vte, input, strlen(input));
+
+	// ignore additional parameters after foreground query
+	input = "\e]10;?;11;?\x07";
+	strcpy(expected_output, "\e]10;rgb:1010/2222/3434\x07");
+	checked_vte_input(vte, input, strlen(input));
+
+	// query background
+	input = "\e]11;?\x07";
+	strcpy(expected_output, "\e]11;rgb:1111/2323/3535\x07");
+	checked_vte_input(vte, input, strlen(input));
+
+	// ignore additional parameters after background query
+	input = "\e]11;?;12;?\x07";
+	strcpy(expected_output, "\e]11;rgb:1111/2323/3535\x07");
+	checked_vte_input(vte, input, strlen(input));
+
+	tsm_vte_unref(vte);
+	vte = NULL;
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
+
+unsigned char write_buffer[512];
+unsigned char *write_buffer_p = write_buffer;
+
+static void storing_write_cb(struct tsm_vte *vte, const char *u8, size_t len, void *data)
+{
+	ck_assert_ptr_ne(vte, NULL);
+	ck_assert_ptr_ne(u8, NULL);
+
+	memcpy(write_buffer_p, u8, len);
+	write_buffer_p[len] = '\0';
+	write_buffer_p += len;
+}
+
+static void storing_write_cb_reset(void)
+{
+	memset(write_buffer, 0, sizeof(write_buffer));
+	write_buffer_p = write_buffer;
+}
+
+START_TEST(test_vte_osc4)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	int r;
+	const char *input;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, storing_write_cb, NULL, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_set_custom_palette(vte, test_palette);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_set_palette(vte, "custom");
+	ck_assert_int_eq(r, 0);
+
+	// query palette entries
+	storing_write_cb_reset();
+	input = "\e]4;1;?;13;?;3;?\x07";
+	const char *expected =
+		"\e]4;1;rgb:0101/1313/2525\x07"
+		"\e]4;13;rgb:0d0d/1f1f/3131\x07"
+		"\e]4;3;rgb:0303/1515/2727\x07";
+	tsm_vte_input(vte, input, strlen(input));
+	ck_assert_mem_eq(write_buffer, expected, strlen(expected));
+	ck_assert_int_eq(write_buffer_p - write_buffer, strlen(expected));
+
+	// query cube & grayscale entries
+	storing_write_cb_reset();
+	input = "\e]4;110;?;254;?;\x07";
+	expected =
+		"\e]4;110;rgb:8787/afaf/d7d7\x07"
+		"\e]4;254;rgb:e4e4/e4e4/e4e4\x07";
+	tsm_vte_input(vte, input, strlen(input));
+	ck_assert_mem_eq(write_buffer, expected, strlen(expected));
+
+	// ignore color change requests, incomplete messages
+	storing_write_cb_reset();
+	input = "\e]4;1;rgb:1111/2222/3333;2\x07";
+	tsm_vte_input(vte, input, strlen(input));
+	ck_assert_ptr_eq(write_buffer, write_buffer_p);
+	storing_write_cb_reset();
+
+	tsm_vte_unref(vte);
+	vte = NULL;
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
 
 START_TEST(test_vte_backspace_key)
 {
@@ -333,20 +470,220 @@ START_TEST(test_vte_csi_cursor_up_down)
 }
 END_TEST
 
+static bool bell_cb_called = false;
+
+static void bell_cb(struct tsm_vte *vte, void *data)
+{
+	bool *flag = data;
+	ck_assert_ptr_ne(vte, NULL);
+	if (flag)
+		*flag = true;
+	bell_cb_called = true;
+}
+
+START_TEST(test_vte_bell)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, write_cb, NULL, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_set_bell_cb(vte, bell_cb, NULL);
+
+	bell_cb_called = false;
+	tsm_vte_input(vte, "\x07", 1);
+	ck_assert(bell_cb_called);
+
+	/* BEL inside an OSC sequence acts as the ST terminator, not as a bell */
+	bell_cb_called = false;
+	tsm_vte_input(vte, "\033]0;title\x07", 10);
+	ck_assert(!bell_cb_called);
+
+	tsm_vte_unref(vte);
+	vte = NULL;
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
+
+START_TEST(test_vte_bell_no_cb)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, write_cb, NULL, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	/* BEL without a registered callback must not crash */
+	tsm_vte_input(vte, "\x07", 1);
+
+	tsm_vte_unref(vte);
+	vte = NULL;
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
+
+START_TEST(test_vte_bell_data)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	bool flag = false;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, write_cb, NULL, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_set_bell_cb(vte, bell_cb, &flag);
+
+	tsm_vte_input(vte, "\x07", 1);
+	ck_assert(flag);
+
+	tsm_vte_unref(vte);
+	vte = NULL;
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
+
 TEST_DEFINE_CASE(misc)
 	TEST(test_vte_init)
 	TEST(test_vte_null)
 	TEST(test_vte_custom_palette)
+	TEST(test_vte_osc_query)
+	TEST(test_vte_osc4)
 	TEST(test_vte_backspace_key)
 	TEST(test_vte_get_flags)
 	TEST(test_vte_decrqm_no_reset)
 	TEST(test_vte_csi_cursor_up_down)
 TEST_END_CASE
 
+TEST_DEFINE_CASE(bell)
+	TEST(test_vte_bell)
+	TEST(test_vte_bell_no_cb)
+	TEST(test_vte_bell_data)
+TEST_END_CASE
+
+static unsigned int led_cb_leds = 0;
+static bool led_cb_called = false;
+
+static void led_cb(struct tsm_vte *vte, unsigned int leds, void *data)
+{
+	unsigned int *out = data;
+	ck_assert_ptr_ne(vte, NULL);
+	if (out)
+		*out = leds;
+	led_cb_leds = leds;
+	led_cb_called = true;
+}
+
+START_TEST(test_vte_led_decll)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, write_cb, NULL, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_set_led_cb(vte, led_cb, NULL);
+
+	/* CSI 1 q  — turn on Scroll Lock LED */
+	led_cb_called = false;
+	tsm_vte_input(vte, "\033[1q", 4);
+	ck_assert(led_cb_called);
+	ck_assert_uint_eq(led_cb_leds, TSM_VTE_LED_SCROLL_LOCK);
+
+	/* CSI 3 q  — turn on Caps Lock LED (cumulative) */
+	led_cb_called = false;
+	tsm_vte_input(vte, "\033[3q", 4);
+	ck_assert(led_cb_called);
+	ck_assert_uint_eq(led_cb_leds, TSM_VTE_LED_SCROLL_LOCK | TSM_VTE_LED_CAPS_LOCK);
+
+	/* CSI 0 q  — clear all LEDs */
+	led_cb_called = false;
+	tsm_vte_input(vte, "\033[0q", 4);
+	ck_assert(led_cb_called);
+	ck_assert_uint_eq(led_cb_leds, 0);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_vte_led_no_cb)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, write_cb, NULL, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	/* DECLL without a registered callback must not crash */
+	tsm_vte_input(vte, "\033[1q", 4);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_vte_led_data)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	unsigned int out = 0;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, write_cb, NULL, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_set_led_cb(vte, led_cb, &out);
+
+	tsm_vte_input(vte, "\033[2q", 4);
+	ck_assert_uint_eq(out, TSM_VTE_LED_NUM_LOCK);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+TEST_DEFINE_CASE(led)
+	TEST(test_vte_led_decll)
+	TEST(test_vte_led_no_cb)
+	TEST(test_vte_led_data)
+TEST_END_CASE
+
 // clang-format off
 TEST_DEFINE(
 	TEST_SUITE(vte,
 		TEST_CASE(misc),
+		TEST_CASE(bell),
+		TEST_CASE(led),
 		TEST_END
 	)
 )

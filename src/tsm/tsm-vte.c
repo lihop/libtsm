@@ -150,6 +150,7 @@ struct vte_saved_state {
 	struct tsm_screen_attr cattr;
 	tsm_vte_charset **gl;
 	tsm_vte_charset **gr;
+	enum tsm_screen_cursor_style cursor_style;
 	bool wrap_mode;
 	bool origin_mode;
 };
@@ -172,9 +173,6 @@ struct tsm_vte {
 	int csi_argv[CSI_ARG_MAX];
 	unsigned int csi_flags;
 
-	tsm_vte_bell_cb bell_cb;
-	void *bell_data;
-
 	uint32_t dcs_func;
 
 	tsm_vte_osc_cb osc_cb;
@@ -186,8 +184,22 @@ struct tsm_vte {
 	void *mouse_data;
 	unsigned int mouse_mode;
 	unsigned int mouse_event;
+	/* DECSET 9/1000 (tracking), 1002/1003 (motion) and 1006/1016
+	 * (encoding) are independent modes; keep each one separately and
+	 * derive mouse_mode/mouse_event from them in vte_update_mouse(). */
+	unsigned int mouse_track;
+	unsigned int mouse_motion;
+	unsigned int mouse_enc;
 	unsigned int mouse_last_col;
 	unsigned int mouse_last_row;
+	bool bracketed_paste;
+
+	tsm_vte_bell_cb bell_cb;
+	void *bell_data;
+
+	tsm_vte_led_cb led_cb;
+	void *led_data;
+	unsigned int led_state;
 
 	uint8_t (*custom_palette_storage)[3];
 	uint8_t (*palette)[3];
@@ -252,6 +264,28 @@ static uint8_t color_palette_vga[TSM_COLOR_NUM][3] = {
 
 	[TSM_COLOR_FOREGROUND] = {170, 170, 170}, /* light grey */
 	[TSM_COLOR_BACKGROUND] = {0, 0, 0},       /* black */
+};
+
+static uint8_t color_palette_nord[TSM_COLOR_NUM][3] = {
+	[TSM_COLOR_BLACK]         = {  59,  66,  82 }, /* black */
+	[TSM_COLOR_RED]           = { 191,  97, 106 }, /* red */
+	[TSM_COLOR_GREEN]         = { 163, 190, 140 }, /* green */
+	[TSM_COLOR_YELLOW]        = { 235, 203, 139 }, /* yellow */
+	[TSM_COLOR_BLUE]          = { 129, 161, 193 }, /* blue */
+	[TSM_COLOR_MAGENTA]       = { 180, 142, 173 }, /* magenta */
+	[TSM_COLOR_CYAN]          = { 136, 192, 208 }, /* cyan */
+	[TSM_COLOR_LIGHT_GREY]    = { 229, 233, 240 }, /* light grey */
+	[TSM_COLOR_DARK_GREY]     = {  76,  86, 106 }, /* dark grey */
+	[TSM_COLOR_LIGHT_RED]     = { 191,  97, 106 }, /* light red */
+	[TSM_COLOR_LIGHT_GREEN]   = { 163, 190, 140 }, /* light green */
+	[TSM_COLOR_LIGHT_YELLOW]  = { 235, 203, 139 }, /* light yellow */
+	[TSM_COLOR_LIGHT_BLUE]    = { 129, 161, 193 }, /* light blue */
+	[TSM_COLOR_LIGHT_MAGENTA] = { 180, 142, 173 }, /* light magenta */
+	[TSM_COLOR_LIGHT_CYAN]    = { 143, 188, 187 }, /* light cyan */
+	[TSM_COLOR_WHITE]         = { 236, 239, 244 }, /* white */
+
+	[TSM_COLOR_FOREGROUND]    = { 216, 222, 233 }, /* light grey */
+	[TSM_COLOR_BACKGROUND]    = {  46,  52,  64 }, /* black */
 };
 
 static uint8_t color_palette_solarized[TSM_COLOR_NUM][3] = {
@@ -393,6 +427,8 @@ static uint8_t (*get_palette(struct tsm_vte *vte))[3]
 
 	if (!strcmp(vte->palette_name, "custom") && vte->custom_palette_storage)
 		return vte->custom_palette_storage;
+	if (!strcmp(vte->palette_name, "nord"))
+		return color_palette_nord;
 	if (!strcmp(vte->palette_name, "solarized"))
 		return color_palette_solarized;
 	if (!strcmp(vte->palette_name, "solarized-black"))
@@ -541,16 +577,6 @@ void tsm_vte_unref(struct tsm_vte *vte)
 }
 
 SHL_EXPORT
-void tsm_vte_set_bell_cb(struct tsm_vte *vte, tsm_vte_bell_cb bell_cb, void *bell_data)
-{
-	if (!vte)
-		return;
-
-	vte->bell_cb = bell_cb;
-	vte->bell_data = bell_data;
-}
-
-SHL_EXPORT
 void tsm_vte_set_osc_cb(struct tsm_vte *vte, tsm_vte_osc_cb osc_cb, void *osc_data)
 {
 	if (!vte)
@@ -568,6 +594,26 @@ void tsm_vte_set_mouse_cb(struct tsm_vte *vte, tsm_vte_mouse_cb mouse_cb, void *
 
 	vte->mouse_cb = mouse_cb;
 	vte->mouse_data = mouse_data;
+}
+
+SHL_EXPORT
+void tsm_vte_set_bell_cb(struct tsm_vte *vte, tsm_vte_bell_cb bell_cb, void *bell_data)
+{
+	if (!vte)
+		return;
+
+	vte->bell_cb = bell_cb;
+	vte->bell_data = bell_data;
+}
+
+SHL_EXPORT
+void tsm_vte_set_led_cb(struct tsm_vte *vte, tsm_vte_led_cb led_cb, void *led_data)
+{
+	if (!vte)
+		return;
+
+	vte->led_cb = led_cb;
+	vte->led_data = led_data;
 }
 
 static int vte_update_palette(struct tsm_vte *vte)
@@ -746,6 +792,7 @@ static void reset_state(struct tsm_vte *vte)
 	vte->saved_state.wrap_mode = true;
 	vte->saved_state.gl = &vte->g0;
 	vte->saved_state.gr = &vte->g1;
+	vte->saved_state.cursor_style = TSM_SCREEN_CURSOR_DEFAULT;
 
 	copy_fcolor(&vte->saved_state.cattr, &vte->def_attr);
 	copy_bcolor(&vte->saved_state.cattr, &vte->def_attr);
@@ -755,6 +802,7 @@ static void reset_state(struct tsm_vte *vte)
 	vte->saved_state.cattr.inverse = 0;
 	vte->saved_state.cattr.protect = 0;
 	vte->saved_state.cattr.blink = 0;
+	vte->saved_state.cattr.dim = 0;
 }
 
 static void save_state(struct tsm_vte *vte)
@@ -766,6 +814,7 @@ static void save_state(struct tsm_vte *vte)
 	vte->saved_state.gr = vte->gr;
 	vte->saved_state.wrap_mode = vte->flags & TSM_VTE_FLAG_AUTO_WRAP_MODE;
 	vte->saved_state.origin_mode = vte->flags & TSM_VTE_FLAG_ORIGIN_MODE;
+	vte->saved_state.cursor_style = tsm_screen_get_cursor_style(vte->con);
 }
 
 static void restore_state(struct tsm_vte *vte)
@@ -777,6 +826,7 @@ static void restore_state(struct tsm_vte *vte)
 		tsm_screen_set_def_attr(vte->con, &vte->cattr);
 	vte->gl = vte->saved_state.gl;
 	vte->gr = vte->saved_state.gr;
+	tsm_screen_set_cursor_style(vte->con, vte->saved_state.cursor_style);
 
 	if (vte->saved_state.wrap_mode) {
 		vte->flags |= TSM_VTE_FLAG_AUTO_WRAP_MODE;
@@ -829,6 +879,9 @@ void tsm_vte_reset(struct tsm_vte *vte)
 
 	vte->mouse_mode = 0;
 	vte->mouse_event = 0;
+	vte->mouse_track = 0;
+	vte->mouse_motion = 0;
+	vte->mouse_enc = 0;
 	vte->mouse_last_col = 0;
 	vte->mouse_last_row = 0;
 
@@ -872,7 +925,6 @@ static void do_execute(struct tsm_vte *vte, uint32_t ctrl)
 		vte_write(vte, "\x06", 1);
 		break;
 	case 0x07: /* BEL */
-		/* Sound bell tone */
 		if (vte->bell_cb)
 			vte->bell_cb(vte, vte->bell_data);
 		break;
@@ -1024,8 +1076,12 @@ static void do_param(struct tsm_vte *vte, uint32_t data)
 	int new;
 
 	if (data == ';') {
-		if (vte->csi_argc < CSI_ARG_MAX)
+		if (vte->csi_argc < CSI_ARG_MAX) {
+			// default parameter value is 0 if omitted
+			if (vte->csi_argv[vte->csi_argc] == -1)
+				vte->csi_argv[vte->csi_argc] = 0;
 			vte->csi_argc++;
+		}
 		return;
 	}
 
@@ -1237,9 +1293,51 @@ static void do_esc(struct tsm_vte *vte, uint32_t data)
 	}
 }
 
+static void palette_rgb(struct tsm_vte *vte, int code, uint8_t *cr,
+			uint8_t *cg, uint8_t *cb)
+{
+	*cr = vte->palette[code][0];
+	*cg = vte->palette[code][1];
+	*cb = vte->palette[code][2];
+}
+
+static void cube_rgb(int code, uint8_t *cr, uint8_t *cg, uint8_t *cb)
+{
+	static const uint8_t bval[6] = { 0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff };
+	code -= 16;
+	*cb = bval[code % 6];
+	code /= 6;
+	*cg = bval[code % 6];
+	code /= 6;
+	*cr = bval[code % 6];
+}
+
+static void greyscale_rgb(int code, uint8_t *cr, uint8_t *cg, uint8_t *cb)
+{
+	uint8_t lightness = (code - 232) * 10 + 8;
+	*cr = *cg = *cb = lightness;
+}
+
+static void lookup_color(struct tsm_vte *vte, int color, uint8_t *cr,
+			 uint8_t *cg, uint8_t *cb)
+{
+	/* OSC-4 / SGR color indices are untrusted; an out-of-range (or
+	 * unsigned-overflow-negative) index would wild-read palette[]/bval[]. */
+	if (color < 0 || color > 255) {
+		*cr = *cg = *cb = 0;
+		return;
+	}
+	if (color < 16) {
+		palette_rgb(vte, color, cr, cg, cb);
+	} else if (color < 232) {
+		cube_rgb(color, cr, cg, cb);
+	} else {
+		greyscale_rgb(color, cr, cg, cb);
+	}
+}
+
 static void csi_attribute(struct tsm_vte *vte)
 {
-	static const uint8_t bval[6] = {0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff};
 	unsigned int i, code, val;
 	uint8_t cr, cg, cb;
 
@@ -1271,9 +1369,13 @@ static void csi_attribute(struct tsm_vte *vte)
 			vte->cattr.blink = 0;
 			vte->cattr.orig_fgr = 0;
 			vte->cattr.orig_bgr = 0;
+			vte->cattr.dim = 0;
 			break;
 		case 1:
 			vte->cattr.bold = 1;
+			break;
+		case 2:
+			vte->cattr.dim = 1;
 			break;
 		case 3:
 			vte->cattr.italic = 1;
@@ -1289,6 +1391,7 @@ static void csi_attribute(struct tsm_vte *vte)
 			break;
 		case 22:
 			vte->cattr.bold = 0;
+			vte->cattr.dim = 0;
 			break;
 		case 23:
 			vte->cattr.italic = 0;
@@ -1410,6 +1513,10 @@ static void csi_attribute(struct tsm_vte *vte)
 			/* fallthrough */
 		case 48:
 			val = vte->csi_argv[i];
+			/* the 5/2 subcommand + its operands live in later argv slots;
+			 * bail if they would read past the parsed args (csi_argv[16] OOB). */
+			if (i + 1 >= vte->csi_argc)
+				break;
 			if (vte->csi_argv[i + 1] == 5) { // 256color mode
 				if (i + 2 >= vte->csi_argc || vte->csi_argv[i + 2] < 0) {
 					llog_debug(vte, "invalid 256color SGR");
@@ -1419,19 +1526,8 @@ static void csi_attribute(struct tsm_vte *vte)
 				if (code < 16) {
 					// no change
 					cb = cg = cr = 0;
-				} else if (code < 232) {
-					code -= 16;
-					cb = bval[code % 6];
-					code /= 6;
-					cg = bval[code % 6];
-					code /= 6;
-					cr = bval[code % 6];
-					code = -1;
 				} else {
-					code = (code - 232) * 10 + 8;
-					cr = code;
-					cg = code;
-					cb = code;
+					lookup_color(vte, code, &cr, &cg, &cb);
 					code = -1;
 				}
 				i += 2;
@@ -1521,6 +1617,36 @@ static inline void set_reset_flag(struct tsm_vte *vte, bool set, unsigned int fl
 		vte->flags |= flag;
 	else
 		vte->flags &= ~flag;
+}
+
+
+static void vte_update_mouse(struct tsm_vte *vte)
+{
+	unsigned int mode, event;
+
+	mode = vte->mouse_enc ? vte->mouse_enc : vte->mouse_track;
+	/* an encoding alone (e.g. only 1006 set) does not enable reporting */
+	if (!vte->mouse_track && !vte->mouse_motion)
+		mode = 0;
+
+	if (mode == TSM_VTE_MOUSE_MODE_X10 || mode == TSM_VTE_MOUSE_MODE_VT200)
+		event = TSM_VTE_MOUSE_EVENT_BTN;
+	else if (vte->mouse_motion)
+		event = vte->mouse_motion;
+	else if (vte->mouse_track)
+		event = TSM_VTE_MOUSE_EVENT_BTN;
+	else
+		event = 0;
+
+	if (mode == vte->mouse_mode && event == vte->mouse_event)
+		return;
+
+	vte->mouse_mode = mode;
+	vte->mouse_event = event;
+	if (vte->mouse_cb)
+		vte->mouse_cb(vte, vte->mouse_event,
+			      vte->mouse_mode == TSM_VTE_MOUSE_MODE_PIXEL,
+			      vte->mouse_data);
 }
 
 static void csi_mode(struct tsm_vte *vte, bool set)
@@ -1613,12 +1739,12 @@ static void csi_mode(struct tsm_vte *vte, bool set)
 			set_reset_flag(vte, set, TSM_VTE_FLAG_AUTO_REPEAT_MODE);
 			continue;
 		case TSM_VTE_MOUSE_MODE_X10:
-			vte->mouse_mode = set ? vte->csi_argv[i] : 0;
-			vte->mouse_event = TSM_VTE_MOUSE_EVENT_BTN;
-
-			if (vte->mouse_cb) {
-				vte->mouse_cb(vte, vte->mouse_event, false, vte->mouse_data);
-			}
+		case TSM_VTE_MOUSE_MODE_VT200:
+			if (set)
+				vte->mouse_track = vte->csi_argv[i];
+			else if (vte->mouse_track == (unsigned int)vte->csi_argv[i])
+				vte->mouse_track = 0;
+			vte_update_mouse(vte);
 			continue;
 		case 12: /* blinking cursor */
 			/* TODO: implement */
@@ -1691,40 +1817,22 @@ static void csi_mode(struct tsm_vte *vte, bool set)
 			continue;
 		case TSM_VTE_MOUSE_EVENT_BTN:
 		case TSM_VTE_MOUSE_EVENT_ANY:
-			if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10) {
-				vte->mouse_event = TSM_VTE_MOUSE_EVENT_BTN;
-			} else {
-				vte->mouse_event = set ? vte->csi_argv[i] : 0;
-			}
-
-			if (vte->mouse_cb && vte->mouse_mode) {
-				vte->mouse_cb(vte, vte->mouse_event, vte->mouse_mode == TSM_VTE_MOUSE_MODE_PIXEL,
-							  vte->mouse_data);
-			}
+			if (set)
+				vte->mouse_motion = vte->csi_argv[i];
+			else if (vte->mouse_motion == (unsigned int)vte->csi_argv[i])
+				vte->mouse_motion = 0;
+			vte_update_mouse(vte);
 			continue;
 		case TSM_VTE_MOUSE_MODE_SGR:
-			vte->mouse_mode = set ? vte->csi_argv[i] : 0;
-
-			if (!vte->mouse_cb) {
-				continue;
-			}
-
-			if (!set || vte->mouse_event) {
-				vte->mouse_cb(vte, vte->mouse_event, false, vte->mouse_data);
-				continue;
-			}
-			continue;
 		case TSM_VTE_MOUSE_MODE_PIXEL:
-			vte->mouse_mode = set ? vte->csi_argv[i] : 0;
-
-			if (!vte->mouse_cb) {
-				continue;
-			}
-
-			if (!set || vte->mouse_event) {
-				vte->mouse_cb(vte, vte->mouse_event, set, vte->mouse_data);
-				continue;
-			}
+			if (set)
+				vte->mouse_enc = vte->csi_argv[i];
+			else if (vte->mouse_enc == (unsigned int)vte->csi_argv[i])
+				vte->mouse_enc = 0;
+			vte_update_mouse(vte);
+			continue;
+		case TSM_VTE_BRACKETED_PASTE:
+			vte->bracketed_paste = set;
 			continue;
 		default:
 			llog_debug(vte, "unknown DEC %set-Mode %d", set ? "S" : "Res", vte->csi_argv[i]);
@@ -1765,6 +1873,21 @@ static void csi_dsr(struct tsm_vte *vte)
 		else
 			vte_write(vte, buf, len);
 	}
+}
+
+static void csi_report_window_size(struct tsm_vte *vte)
+{
+	char buf[64];
+	unsigned int w, h, len, resp;
+
+	resp = vte->csi_argv[0] == 18 ? 8 : 9;
+
+	w = tsm_screen_get_width(vte->con);
+	h = tsm_screen_get_height(vte->con);
+	len = snprintf(buf, sizeof(buf), ESC "[%u;%u;%ut", resp,  h, w);
+	if (len >= sizeof(buf))
+		return;
+	vte_write(vte, buf, len);
 }
 
 static void do_csi(struct tsm_vte *vte, uint32_t data)
@@ -1894,12 +2017,11 @@ static void do_csi(struct tsm_vte *vte, uint32_t data)
 		tsm_screen_erase_chars(vte->con, num);
 		break;
 	case 'm':
-		if (vte->csi_flags & CSI_GT) {
-			/* xterm: set/reset key modifier options (XTMODKEYS) */
-			/* ignore */
-		} else {
+		/* CSI_GT ('>' prefix) marks a private/DEC sequence such as
+		 * XTMODKEYS \033[>4;1m — not an SGR attribute. Guard against
+		 * misinterpreting it as e.g. SGR 4 (underline). */
+		if (!(vte->csi_flags & (CSI_GT | CSI_WHAT)))
 			csi_attribute(vte);
-		}
 		break;
 	case 'p':
 		if (vte->csi_flags & CSI_GT) {
@@ -2012,6 +2134,44 @@ static void do_csi(struct tsm_vte *vte, uint32_t data)
 		if (num <= 0)
 			num = 1;
 		tsm_screen_scroll_down(vte->con, num);
+		break;
+	case 't': /* ST */
+		if (vte->csi_argv[0] == 18 || vte->csi_argv[0] == 19)
+			csi_report_window_size(vte);
+		else
+			llog_debug(vte, "unhandled CSI t sequence %d", vte->csi_argv[0]);
+		break;
+	case 'b': /* Repeat last char */
+		num = vte->csi_argv[0];
+		tsm_screen_repeat_char(vte->con, num);
+		break;
+	case 'q': /* DECLL - Load LEDs / DECSCUSR - Set Cursor Style */
+		if (vte->csi_flags & CSI_SPACE) {
+			num = vte->csi_argv[0];
+			if (num < 0)
+				num = 0;
+			tsm_screen_set_cursor_style(vte->con, num);
+		} else {
+			num = vte->csi_argv[0];
+			if (num <= 0) {
+				vte->led_state = 0;
+			} else if (num == 1) {
+				vte->led_state |= TSM_VTE_LED_SCROLL_LOCK;
+			} else if (num == 2) {
+				vte->led_state |= TSM_VTE_LED_NUM_LOCK;
+			} else if (num == 3) {
+				vte->led_state |= TSM_VTE_LED_CAPS_LOCK;
+			} else {
+				break;
+			}
+			if (vte->led_cb)
+				vte->led_cb(vte, vte->led_state, vte->led_data);
+		}
+		break;
+	case ']': /* Cursor blinking rate */
+		/* This behavior is similar to agetty */
+		if (vte->csi_argv[0] == 16 && vte->csi_argc >= 2)
+			tsm_screen_set_cursor_blinking_rate_ms(vte->con, vte->csi_argv[1]);
 		break;
 	default:
 		llog_debug(vte, "unhandled CSI sequence %c", data);
@@ -2320,13 +2480,97 @@ static void do_osc_collect(struct tsm_vte *vte, uint32_t val)
 	vte->osc_len += len;
 }
 
-static void do_osc_end(struct tsm_vte *vte)
+static void vte_write_xcolor(struct tsm_vte *vte, char *code,
+			     const char *end_seq,
+			     uint8_t r, uint8_t g, uint8_t b)
 {
+	char buf[64];
+	snprintf(buf, sizeof(buf), ESC "]%s;rgb:%02x%02x/%02x%02x/%02x%02x%s",
+		 code, r, r, g, g, b, b, end_seq);
+	vte_write(vte, buf, strlen(buf));
+}
+
+static void do_osc_4(struct tsm_vte *vte, const char *data, const char *end_seq)
+{
+	char buf[32];
+	uint8_t cr, cg, cb;
+	const char *c = data;
+
+	while (*c) {
+		// parse color code
+		unsigned int code = 0;
+		while (*c >= '0' && *c <= '9') {
+			code = code * 10 + (*c++ - '0');
+		}
+		if (*c++ != ';') {
+			break;
+		}
+
+		// parse value field
+		if (*c == '?') {
+			c++;
+			// handle rgb value query
+			snprintf(buf, sizeof(buf), "4;%u", code);
+			lookup_color(vte, code, &cr, &cg, &cb);
+			vte_write_xcolor(vte, buf, end_seq, cr, cg, cb);
+		} else {
+			// parsing of new rgb value to assign to code would go
+			// here. For now, skip past field contents.
+			while (*c && *c != ';') {
+				c++;
+			}
+		}
+		if (*c++ != ';') {
+			break;
+		}
+	}
+}
+
+static bool do_osc_internal(struct tsm_vte *vte, const char *end_seq)
+{
+	// OSC 4, 10, and 11 query or change the RGB values of color numbers in
+	// the foreground/background (SGR 38 & 48), 3-bit (SGR 30-37 & 40-47),
+	// 4-bit (SGR 90-97 & 100-107), and 256-color (SGR 38;5 & 48;5) indexed
+	// color tables. We don't support changing the tables, but we do support
+	// querying them.
+	if (!strncmp(vte->osc_arg, "4;", 2)) {
+		do_osc_4(vte, vte->osc_arg + 2, end_seq);
+		return true;
+	}
+	if (!strncmp(vte->osc_arg, "10;?", 4)) {
+		vte_write_xcolor(vte, "10", end_seq,
+				 vte->def_attr.fr, vte->def_attr.fg,
+				 vte->def_attr.fb);
+		return true;
+	}
+	if (!strncmp(vte->osc_arg, "11;?", 4)) {
+		vte_write_xcolor(vte, "11", end_seq,
+				 vte->def_attr.br, vte->def_attr.bg,
+				 vte->def_attr.bb);
+		return true;
+	}
+	return false;
+}
+
+/* XTerm OSC responses use the same sequence terminator used in the query */
+static const char *osc_end_seq(uint32_t end)
+{
+	if (end == 0x07) {
+		return "\x07";
+	}
+	return "\x1b\x5c";
+}
+
+static void do_osc_end(struct tsm_vte *vte, uint32_t val) {
+	const char *end_seq = osc_end_seq(val);
+	vte->osc_arg[vte->osc_len] = 0;
+
+	if (do_osc_internal(vte, end_seq)) {
+		return;
+	}
 	if (!vte->osc_cb) {
 		return;
 	}
-
-	vte->osc_arg[vte->osc_len] = 0;
 	vte->osc_cb(vte, vte->osc_arg, vte->osc_len, vte->osc_data);
 }
 
@@ -2336,54 +2580,54 @@ static void do_action(struct tsm_vte *vte, uint32_t data, int action)
 	tsm_symbol_t sym;
 
 	switch (action) {
-	case ACTION_NONE:
-		/* do nothing */
-		return;
-	case ACTION_IGNORE:
-		/* ignore character */
-		break;
-	case ACTION_PRINT:
-		sym = tsm_symbol_make(vte_map(vte, data));
-		write_console(vte, sym);
-		break;
-	case ACTION_EXECUTE:
-		do_execute(vte, data);
-		break;
-	case ACTION_CLEAR:
-		do_clear(vte);
-		break;
-	case ACTION_COLLECT:
-		do_collect(vte, data);
-		break;
-	case ACTION_PARAM:
-		do_param(vte, data);
-		break;
-	case ACTION_ESC_DISPATCH:
-		do_esc(vte, data);
-		break;
-	case ACTION_CSI_DISPATCH:
-		do_csi(vte, data);
-		break;
-	case ACTION_DCS_START:
-		do_dcs_start(vte, data);
-		break;
-	case ACTION_DCS_COLLECT:
-		do_osc_collect(vte, data);
-		break;
-	case ACTION_DCS_END:
-		do_dcs(vte);
-		break;
-	case ACTION_OSC_START:
-		do_clear(vte);
-		break;
-	case ACTION_OSC_COLLECT:
-		do_osc_collect(vte, data);
-		break;
-	case ACTION_OSC_END:
-		do_osc_end(vte);
-		break;
-	default:
-		llog_warning(vte, "invalid action %d", action);
+		case ACTION_NONE:
+			/* do nothing */
+			return;
+		case ACTION_IGNORE:
+			/* ignore character */
+			break;
+		case ACTION_PRINT:
+			sym = tsm_symbol_make(vte_map(vte, data));
+			write_console(vte, sym);
+			break;
+		case ACTION_EXECUTE:
+			do_execute(vte, data);
+			break;
+		case ACTION_CLEAR:
+			do_clear(vte);
+			break;
+		case ACTION_COLLECT:
+			do_collect(vte, data);
+			break;
+		case ACTION_PARAM:
+			do_param(vte, data);
+			break;
+		case ACTION_ESC_DISPATCH:
+			do_esc(vte, data);
+			break;
+		case ACTION_CSI_DISPATCH:
+			do_csi(vte, data);
+			break;
+		case ACTION_DCS_START:
+			do_dcs_start(vte, data);
+			break;
+		case ACTION_DCS_COLLECT:
+			do_osc_collect(vte, data);
+			break;
+		case ACTION_DCS_END:
+			do_dcs(vte);
+			break;
+		case ACTION_OSC_START:
+			do_clear(vte);
+			break;
+		case ACTION_OSC_COLLECT:
+			do_osc_collect(vte, data);
+			break;
+		case ACTION_OSC_END:
+			do_osc_end(vte, data);
+			break;
+		default:
+			llog_warning(vte, "invalid action %d", action);
 	}
 }
 
@@ -4555,12 +4799,72 @@ void tsm_vte_input(struct tsm_vte *vte, const char *u8, size_t len)
 SHL_EXPORT
 void tsm_vte_set_backspace_sends_delete(struct tsm_vte *vte, bool enable)
 {
+	if (!vte)
+		return;
+
 	vte->backspace_sends_delete = enable;
 }
 
+/*
+Code     Modifiers
+---------+---------------------------
+   2     | Shift
+   3     | Alt
+   4     | Shift + Alt
+   5     | Control
+   6     | Shift + Control
+   7     | Alt + Control
+   8     | Shift + Alt + Control
+---------+---------------------------
+*/
+
+static char csi_modifier_from_mask(unsigned int mods)
+{
+	mods = mods & (TSM_CONTROL_MASK | TSM_SHIFT_MASK | TSM_ALT_MASK);
+	switch(mods) {
+		case TSM_SHIFT_MASK:
+			return '2';
+		case TSM_ALT_MASK:
+			return '3';
+		case TSM_SHIFT_MASK | TSM_ALT_MASK:
+			return '4';
+		case TSM_CONTROL_MASK:
+			return '5';
+		case TSM_CONTROL_MASK | TSM_SHIFT_MASK:
+			return '6';
+		case TSM_CONTROL_MASK | TSM_ALT_MASK:
+			return '7';
+		case TSM_CONTROL_MASK | TSM_ALT_MASK | TSM_SHIFT_MASK:
+			return '8';
+		default:
+			return 0;
+	}
+}
+
+static void vte_write_arrow(struct tsm_vte *vte, char direction, unsigned int mods)
+{
+	char code_with_modifier[6] = {'\x1b', '[', '1', ';', '0', 'A'};
+	char code[3] = {'\x1b', '[',  'A'};
+
+	vte->flags &= ~TSM_VTE_FLAG_PREPEND_ESCAPE;
+
+	int modifier = csi_modifier_from_mask(mods);
+	if (modifier) {
+		code_with_modifier[4] = modifier;
+		code_with_modifier[5] = direction;
+		vte_write(vte, code_with_modifier, 6);
+	} else {
+		if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE)
+			code[1] = 'O';
+		code[2] = direction;
+		vte_write(vte, code, 3);
+	}
+}
+
 SHL_EXPORT
-bool tsm_vte_handle_keyboard(struct tsm_vte *vte, uint32_t keysym, uint32_t ascii, unsigned int mods,
-							 uint32_t unicode)
+bool tsm_vte_handle_keyboard(struct tsm_vte *vte, uint32_t keysym,
+			     uint32_t ascii, unsigned int mods,
+			     uint32_t unicode)
 {
 	char val, u8[4];
 	size_t len;
@@ -4598,7 +4902,6 @@ bool tsm_vte_handle_keyboard(struct tsm_vte *vte, uint32_t keysym, uint32_t asci
 		switch (sym) {
 		case XKB_KEY_2:
 		case XKB_KEY_space:
-		case XKB_KEY_at:
 			vte_write(vte, "\x00", 1);
 			return true;
 		case XKB_KEY_a:
@@ -4723,417 +5026,403 @@ bool tsm_vte_handle_keyboard(struct tsm_vte *vte, uint32_t keysym, uint32_t asci
 		case XKB_KEY_6:
 		case XKB_KEY_grave:
 		case XKB_KEY_asciitilde:
-		case XKB_KEY_asciicircum:
 			vte_write(vte, "\x1e", 1);
 			return true;
 		case XKB_KEY_7:
 		case XKB_KEY_slash:
-		case XKB_KEY_underscore:
+		case XKB_KEY_question:
 			vte_write(vte, "\x1f", 1);
 			return true;
 		case XKB_KEY_8:
-		case XKB_KEY_question:
 			vte_write(vte, "\x7f", 1);
 			return true;
 		}
 	}
 
 	switch (keysym) {
-	case XKB_KEY_BackSpace:
-		if (vte->backspace_sends_delete)
-			vte_write(vte, "\x7f", 1);
-		else
-			vte_write(vte, "\x08", 1);
-		return true;
-	case XKB_KEY_Tab:
-	case XKB_KEY_KP_Tab:
-		vte_write(vte, "\x09", 1);
-		return true;
-	case XKB_KEY_ISO_Left_Tab:
-		vte_write(vte, ESC "[Z", 3);
-		return true;
-	case XKB_KEY_Linefeed:
-		vte_write(vte, "\x0a", 1);
-		return true;
-	case XKB_KEY_Clear:
-		vte_write(vte, "\x0b", 1);
-		return true;
-	/*
-	 TODO: What should we do with this key? Sending XOFF is awful as
-		   there is no simple way on modern keyboards to send XON
-		   again. If someone wants this, we can re-eanble it and set
-		   some flag.
-	case XKB_KEY_Pause:
-		vte_write(vte, "\x13", 1);
-		return true;
-	*/
-	/*
-	 TODO: What should we do on scroll-lock? Sending 0x14 is what
-		   the specs say but it is not used today the way most
-		   users would expect so we disable it. If someone wants
-		   this, we can re-enable it and set some flag.
-	case XKB_KEY_Scroll_Lock:
-		vte_write(vte, "\x14", 1);
-		return true;
-	*/
-	case XKB_KEY_Sys_Req:
-		vte_write(vte, "\x15", 1);
-		return true;
-	case XKB_KEY_Escape:
-		vte_write(vte, "\x1b", 1);
-		return true;
-	case XKB_KEY_KP_Enter:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE) {
-			vte_write(vte, ESC "OM", 3);
+		case XKB_KEY_BackSpace:
+			if (vte->backspace_sends_delete)
+				vte_write(vte, "\x7f", 1);
+			else
+				vte_write(vte, "\x08", 1);
 			return true;
-		}
-		/* fallthrough */
-	case XKB_KEY_Return:
-		if (vte->flags & TSM_VTE_FLAG_LINE_FEED_NEW_LINE_MODE)
-			vte_write(vte, "\x0d\x0a", 2);
-		else
-			vte_write(vte, "\x0d", 1);
-		return true;
-	case XKB_KEY_Find:
-		vte_write(vte, ESC "[1~", 4);
-		return true;
-	case XKB_KEY_Insert:
-		vte_write(vte, ESC "[2~", 4);
-		return true;
-	case XKB_KEY_Delete:
-		vte_write(vte, ESC "[3~", 4);
-		return true;
-	case XKB_KEY_Select:
-		vte_write(vte, ESC "[4~", 4);
-		return true;
-	case XKB_KEY_Page_Up:
-	case XKB_KEY_KP_Page_Up:
-		vte_write(vte, ESC "[5~", 4);
-		return true;
-	case XKB_KEY_KP_Page_Down:
-	case XKB_KEY_Page_Down:
-		vte_write(vte, ESC "[6~", 4);
-		return true;
-	case XKB_KEY_Up:
-	case XKB_KEY_KP_Up:
-		if (mods & TSM_CONTROL_MASK) {
-			vte_write(vte, ESC "[1;5A", 6);
-		} else if (mods & TSM_SHIFT_MASK) {
-			vte_write(vte, ESC "[1;2A", 6);
-		} else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE) {
-			vte_write(vte, ESC "OA", 3);
-		} else {
-			vte_write(vte, ESC "[A", 3);
-		}
-		return true;
-	case XKB_KEY_Down:
-	case XKB_KEY_KP_Down:
-		if (mods & TSM_CONTROL_MASK) {
-			vte_write(vte, ESC "[1;5B", 6);
-		} else if (mods & TSM_SHIFT_MASK) {
-			vte_write(vte, ESC "[1;2B", 6);
-		} else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE) {
-			vte_write(vte, ESC "OB", 3);
-		} else {
-			vte_write(vte, ESC "[B", 3);
-		}
-		return true;
-	case XKB_KEY_Right:
-	case XKB_KEY_KP_Right:
-		if (mods & TSM_CONTROL_MASK) {
-			vte_write(vte, ESC "[1;5C", 6);
-		} else if (mods & TSM_SHIFT_MASK) {
-			vte_write(vte, ESC "[1;2C", 6);
-		} else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE) {
-			vte_write(vte, ESC "OC", 3);
-		} else {
-			vte_write(vte, ESC "[C", 3);
-		}
-		return true;
-	case XKB_KEY_Left:
-	case XKB_KEY_KP_Left:
-		if (mods & TSM_CONTROL_MASK) {
-			vte_write(vte, ESC "[1;5D", 6);
-		} else if (mods & TSM_SHIFT_MASK) {
-			vte_write(vte, ESC "[1;2D", 6);
-		} else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE) {
-			vte_write(vte, ESC "OD", 3);
-		} else {
-			vte_write(vte, ESC "[D", 3);
-		}
-		return true;
-	case XKB_KEY_KP_Insert:
-	case XKB_KEY_KP_0:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Op", 3);
-		else
-			vte_write(vte, "0", 1);
-		return true;
-	case XKB_KEY_KP_1:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Oq", 3);
-		else
-			vte_write(vte, "1", 1);
-		return true;
-	case XKB_KEY_KP_2:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Or", 3);
-		else
-			vte_write(vte, "2", 1);
-		return true;
-	case XKB_KEY_KP_3:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Os", 3);
-		else
-			vte_write(vte, "3", 1);
-		return true;
-	case XKB_KEY_KP_4:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ot", 3);
-		else
-			vte_write(vte, "4", 1);
-		return true;
-	case XKB_KEY_KP_5:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ou", 3);
-		else
-			vte_write(vte, "5", 1);
-		return true;
-	case XKB_KEY_KP_6:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ov", 3);
-		else
-			vte_write(vte, "6", 1);
-		return true;
-	case XKB_KEY_KP_7:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ow", 3);
-		else
-			vte_write(vte, "7", 1);
-		return true;
-	case XKB_KEY_KP_8:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ox", 3);
-		else
-			vte_write(vte, "8", 1);
-		return true;
-	case XKB_KEY_KP_9:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Oy", 3);
-		else
-			vte_write(vte, "9", 1);
-		return true;
-	case XKB_KEY_KP_Subtract:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Om", 3);
-		else
-			vte_write(vte, "-", 1);
-		return true;
-	case XKB_KEY_KP_Separator:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ol", 3);
-		else
-			vte_write(vte, ",", 1);
-		return true;
-	case XKB_KEY_KP_Delete:
-	case XKB_KEY_KP_Decimal:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "On", 3);
-		else
-			vte_write(vte, ".", 1);
-		return true;
-	case XKB_KEY_KP_Equal:
-	case XKB_KEY_KP_Divide:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Oj", 3);
-		else
-			vte_write(vte, "/", 1);
-		return true;
-	case XKB_KEY_KP_Multiply:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Oo", 3);
-		else
-			vte_write(vte, "*", 1);
-		return true;
-	case XKB_KEY_KP_Add:
-		if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
-			vte_write(vte, ESC "Ok", 3);
-		else
-			vte_write(vte, "+", 1);
-		return true;
-	case XKB_KEY_Home:
-	case XKB_KEY_KP_Home:
-		if (mods & TSM_CONTROL_MASK)
-			vte_write(vte, ESC "[1;5H", 6);
-		else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE)
-			vte_write(vte, ESC "OH", 3);
-		else
-			vte_write(vte, ESC "[H", 3);
-		return true;
-	case XKB_KEY_End:
-	case XKB_KEY_KP_End:
-		if (mods & TSM_CONTROL_MASK)
-			vte_write(vte, ESC "[1;5F", 6);
-		else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE)
-			vte_write(vte, ESC "OF", 3);
-		else
-			vte_write(vte, ESC "[F", 3);
-		return true;
-	case XKB_KEY_KP_Space:
-		vte_write(vte, " ", 1);
-		return true;
-	/* TODO: check what to transmit for functions keys when
-	 * shift/ctrl etc. are pressed. Every terminal behaves
-	 * differently here which is really weird.
-	 * We now map F4 to F14 if shift is pressed and so on for all
-	 * keys. However, such mappings should rather be done via
-	 * xkb-configurations and we should instead add a flags argument
-	 * to the CSIs as some of the keys here already do. */
-	case XKB_KEY_F1:
-	case XKB_KEY_KP_F1:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[23~", 5);
-		else
-			vte_write(vte, ESC "OP", 3);
-		return true;
-	case XKB_KEY_F2:
-	case XKB_KEY_KP_F2:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[24~", 5);
-		else
-			vte_write(vte, ESC "OQ", 3);
-		return true;
-	case XKB_KEY_F3:
-	case XKB_KEY_KP_F3:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[25~", 5);
-		else
-			vte_write(vte, ESC "OR", 3);
-		return true;
-	case XKB_KEY_F4:
-	case XKB_KEY_KP_F4:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[1;2S", 6);
-			vte_write(vte, ESC "[26~", 5);
-		else
-			vte_write(vte, ESC "OS", 3);
-		return true;
-	case XKB_KEY_F5:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[15;2~", 7);
-			vte_write(vte, ESC "[28~", 5);
-		else
-			vte_write(vte, ESC "[15~", 5);
-		return true;
-	case XKB_KEY_F6:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[17;2~", 7);
-			vte_write(vte, ESC "[29~", 5);
-		else
-			vte_write(vte, ESC "[17~", 5);
-		return true;
-	case XKB_KEY_F7:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[18;2~", 7);
-			vte_write(vte, ESC "[31~", 5);
-		else
-			vte_write(vte, ESC "[18~", 5);
-		return true;
-	case XKB_KEY_F8:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[19;2~", 7);
-			vte_write(vte, ESC "[32~", 5);
-		else
-			vte_write(vte, ESC "[19~", 5);
-		return true;
-	case XKB_KEY_F9:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[20;2~", 7);
-			vte_write(vte, ESC "[33~", 5);
-		else
-			vte_write(vte, ESC "[20~", 5);
-		return true;
-	case XKB_KEY_F10:
-		if (mods & TSM_SHIFT_MASK)
-			// vte_write(vte, ESC "[21;2~", 7);
-			vte_write(vte, ESC "[34~", 5);
-		else
-			vte_write(vte, ESC "[21~", 5);
-		return true;
-	case XKB_KEY_F11:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[23;2~", 7);
-		else
-			vte_write(vte, ESC "[23~", 5);
-		return true;
-	case XKB_KEY_F12:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[24;2~", 7);
-		else
-			vte_write(vte, ESC "[24~", 5);
-		return true;
-	case XKB_KEY_F13:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[25;2~", 7);
-		else
-			vte_write(vte, ESC "[25~", 5);
-		return true;
-	case XKB_KEY_F14:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[26;2~", 7);
-		else
-			vte_write(vte, ESC "[26~", 5);
-		return true;
-	case XKB_KEY_F15:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[28;2~", 7);
-		else
-			vte_write(vte, ESC "[28~", 5);
-		return true;
-	case XKB_KEY_F16:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[29;2~", 7);
-		else
-			vte_write(vte, ESC "[29~", 5);
-		return true;
-	case XKB_KEY_F17:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[31;2~", 7);
-		else
-			vte_write(vte, ESC "[31~", 5);
-		return true;
-	case XKB_KEY_F18:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[32;2~", 7);
-		else
-			vte_write(vte, ESC "[32~", 5);
-		return true;
-	case XKB_KEY_F19:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[33;2~", 7);
-		else
-			vte_write(vte, ESC "[33~", 5);
-		return true;
-	case XKB_KEY_F20:
-		if (mods & TSM_SHIFT_MASK)
-			vte_write(vte, ESC "[34;2~", 7);
-		else
-			vte_write(vte, ESC "[34~", 5);
-		return true;
+		case XKB_KEY_Tab:
+		case XKB_KEY_KP_Tab:
+			vte_write(vte, "\x09", 1);
+			return true;
+		case XKB_KEY_ISO_Left_Tab:
+			vte_write(vte, ESC "[Z", 3);
+			return true;
+		case XKB_KEY_Linefeed:
+			vte_write(vte, "\x0a", 1);
+			return true;
+		case XKB_KEY_Clear:
+			vte_write(vte, "\x0b", 1);
+			return true;
+		/*
+		 TODO: What should we do with this key? Sending XOFF is awful as
+		       there is no simple way on modern keyboards to send XON
+		       again. If someone wants this, we can re-eanble it and set
+		       some flag.
+		case XKB_KEY_Pause:
+			vte_write(vte, "\x13", 1);
+			return true;
+		*/
+		/*
+		 TODO: What should we do on scroll-lock? Sending 0x14 is what
+		       the specs say but it is not used today the way most
+		       users would expect so we disable it. If someone wants
+		       this, we can re-enable it and set some flag.
+		case XKB_KEY_Scroll_Lock:
+			vte_write(vte, "\x14", 1);
+			return true;
+		*/
+		case XKB_KEY_Sys_Req:
+			vte_write(vte, "\x15", 1);
+			return true;
+		case XKB_KEY_Escape:
+			vte_write(vte, "\x1b", 1);
+			return true;
+		case XKB_KEY_KP_Enter:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE) {
+				vte_write(vte, ESC "OM", 3);
+				return true;
+			}
+			/* fallthrough */
+		case XKB_KEY_Return:
+			if (vte->flags & TSM_VTE_FLAG_LINE_FEED_NEW_LINE_MODE)
+				vte_write(vte, "\x0d\x0a", 2);
+			else
+				vte_write(vte, "\x0d", 1);
+			return true;
+		case XKB_KEY_Find:
+			vte_write(vte, ESC "[1~", 4);
+			return true;
+		case XKB_KEY_Insert:
+			vte_write(vte, ESC "[2~", 4);
+			return true;
+		case XKB_KEY_Delete:
+			vte_write(vte, ESC "[3~", 4);
+			return true;
+		case XKB_KEY_Select:
+			vte_write(vte, ESC "[4~", 4);
+			return true;
+		case XKB_KEY_Page_Up:
+		case XKB_KEY_KP_Page_Up:
+			/* Combinations with ALT are handled as TSM_VTE_FLAG_PREPEND_ESCAPE flag */
+			if ((mods & (TSM_CONTROL_MASK | TSM_SHIFT_MASK)) == (TSM_CONTROL_MASK | TSM_SHIFT_MASK)) {
+				vte_write(vte, ESC "[5;6~", 6);
+			} else if (mods & TSM_CONTROL_MASK) {
+				vte_write(vte, ESC "[5;5~", 6);
+			} else if (mods & TSM_SHIFT_MASK) {
+				vte_write(vte, ESC "[5;2~", 6);
+			} else {
+				vte_write(vte, ESC "[5~", 4);
+			}
+			return true;
+		case XKB_KEY_KP_Page_Down:
+		case XKB_KEY_Page_Down:
+			/* Combinations with ALT are handled as TSM_VTE_FLAG_PREPEND_ESCAPE flag */
+			if ((mods & (TSM_CONTROL_MASK | TSM_SHIFT_MASK)) == (TSM_CONTROL_MASK | TSM_SHIFT_MASK)) {
+				vte_write(vte, ESC "[6;6~", 6);
+			} else if (mods & TSM_CONTROL_MASK) {
+				vte_write(vte, ESC "[6;5~", 6);
+			} else if (mods & TSM_SHIFT_MASK) {
+				vte_write(vte, ESC "[6;2~", 6);
+			} else {
+				vte_write(vte, ESC "[6~", 4);
+			}
+			return true;
+		case XKB_KEY_Up:
+		case XKB_KEY_KP_Up:
+			vte_write_arrow(vte, 'A', mods);
+			return true;
+		case XKB_KEY_Down:
+		case XKB_KEY_KP_Down:
+			vte_write_arrow(vte, 'B', mods);
+			return true;
+		case XKB_KEY_Right:
+		case XKB_KEY_KP_Right:
+			vte_write_arrow(vte, 'C', mods);
+			return true;
+		case XKB_KEY_Left:
+		case XKB_KEY_KP_Left:
+			vte_write_arrow(vte, 'D', mods);
+			return true;
+		case XKB_KEY_KP_Insert:
+		case XKB_KEY_KP_0:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Op", 3);
+			else
+				vte_write(vte, "0", 1);
+			return true;
+		case XKB_KEY_KP_1:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Oq", 3);
+			else
+				vte_write(vte, "1", 1);
+			return true;
+		case XKB_KEY_KP_2:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Or", 3);
+			else
+				vte_write(vte, "2", 1);
+			return true;
+		case XKB_KEY_KP_3:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Os", 3);
+			else
+				vte_write(vte, "3", 1);
+			return true;
+		case XKB_KEY_KP_4:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ot", 3);
+			else
+				vte_write(vte, "4", 1);
+			return true;
+		case XKB_KEY_KP_5:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ou", 3);
+			else
+				vte_write(vte, "5", 1);
+			return true;
+		case XKB_KEY_KP_6:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ov", 3);
+			else
+				vte_write(vte, "6", 1);
+			return true;
+		case XKB_KEY_KP_7:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ow", 3);
+			else
+				vte_write(vte, "7", 1);
+			return true;
+		case XKB_KEY_KP_8:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ox", 3);
+			else
+				vte_write(vte, "8", 1);
+			return true;
+		case XKB_KEY_KP_9:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Oy", 3);
+			else
+				vte_write(vte, "9", 1);
+			return true;
+		case XKB_KEY_KP_Subtract:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Om", 3);
+			else
+				vte_write(vte, "-", 1);
+			return true;
+		case XKB_KEY_KP_Separator:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ol", 3);
+			else
+				vte_write(vte, ",", 1);
+			return true;
+		case XKB_KEY_KP_Delete:
+		case XKB_KEY_KP_Decimal:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "On", 3);
+			else
+				vte_write(vte, ".", 1);
+			return true;
+		case XKB_KEY_KP_Equal:
+		case XKB_KEY_KP_Divide:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Oj", 3);
+			else
+				vte_write(vte, "/", 1);
+			return true;
+		case XKB_KEY_KP_Multiply:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Oo", 3);
+			else
+				vte_write(vte, "*", 1);
+			return true;
+		case XKB_KEY_KP_Add:
+			if (vte->flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE)
+				vte_write(vte, ESC "Ok", 3);
+			else
+				vte_write(vte, "+", 1);
+			return true;
+		case XKB_KEY_Home:
+		case XKB_KEY_KP_Home:
+			if (mods & TSM_CONTROL_MASK)
+				vte_write(vte, ESC "[1;5H", 6);
+			else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE)
+				vte_write(vte, ESC "OH", 3);
+			else
+				vte_write(vte, ESC "[H", 3);
+			return true;
+		case XKB_KEY_End:
+		case XKB_KEY_KP_End:
+			if (mods & TSM_CONTROL_MASK)
+				vte_write(vte, ESC "[1;5F", 6);
+			else if (vte->flags & TSM_VTE_FLAG_CURSOR_KEY_MODE)
+				vte_write(vte, ESC "OF", 3);
+			else
+				vte_write(vte, ESC "[F", 3);
+			return true;
+		case XKB_KEY_KP_Space:
+			vte_write(vte, " ", 1);
+			return true;
+		/* TODO: check what to transmit for functions keys when
+		 * shift/ctrl etc. are pressed. Every terminal behaves
+		 * differently here which is really weird.
+		 * We now map F4 to F14 if shift is pressed and so on for all
+		 * keys. However, such mappings should rather be done via
+		 * xkb-configurations and we should instead add a flags argument
+		 * to the CSIs as some of the keys here already do. */
+		case XKB_KEY_F1:
+		case XKB_KEY_KP_F1:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[23~", 5);
+			else
+				vte_write(vte, ESC "OP", 3);
+			return true;
+		case XKB_KEY_F2:
+		case XKB_KEY_KP_F2:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[24~", 5);
+			else
+				vte_write(vte, ESC "OQ", 3);
+			return true;
+		case XKB_KEY_F3:
+		case XKB_KEY_KP_F3:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[25~", 5);
+			else
+				vte_write(vte, ESC "OR", 3);
+			return true;
+		case XKB_KEY_F4:
+		case XKB_KEY_KP_F4:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[1;2S", 6);
+				vte_write(vte, ESC "[26~", 5);
+			else
+				vte_write(vte, ESC "OS", 3);
+			return true;
+		case XKB_KEY_F5:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[15;2~", 7);
+				vte_write(vte, ESC "[28~", 5);
+			else
+				vte_write(vte, ESC "[15~", 5);
+			return true;
+		case XKB_KEY_F6:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[17;2~", 7);
+				vte_write(vte, ESC "[29~", 5);
+			else
+				vte_write(vte, ESC "[17~", 5);
+			return true;
+		case XKB_KEY_F7:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[18;2~", 7);
+				vte_write(vte, ESC "[31~", 5);
+			else
+				vte_write(vte, ESC "[18~", 5);
+			return true;
+		case XKB_KEY_F8:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[19;2~", 7);
+				vte_write(vte, ESC "[32~", 5);
+			else
+				vte_write(vte, ESC "[19~", 5);
+			return true;
+		case XKB_KEY_F9:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[20;2~", 7);
+				vte_write(vte, ESC "[33~", 5);
+			else
+				vte_write(vte, ESC "[20~", 5);
+			return true;
+		case XKB_KEY_F10:
+			if (mods & TSM_SHIFT_MASK)
+				//vte_write(vte, ESC "[21;2~", 7);
+				vte_write(vte, ESC "[34~", 5);
+			else
+				vte_write(vte, ESC "[21~", 5);
+			return true;
+		case XKB_KEY_F11:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[23;2~", 7);
+			else
+				vte_write(vte, ESC "[23~", 5);
+			return true;
+		case XKB_KEY_F12:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[24;2~", 7);
+			else
+				vte_write(vte, ESC "[24~", 5);
+			return true;
+		case XKB_KEY_F13:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[25;2~", 7);
+			else
+				vte_write(vte, ESC "[25~", 5);
+			return true;
+		case XKB_KEY_F14:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[26;2~", 7);
+			else
+				vte_write(vte, ESC "[26~", 5);
+			return true;
+		case XKB_KEY_F15:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[28;2~", 7);
+			else
+				vte_write(vte, ESC "[28~", 5);
+			return true;
+		case XKB_KEY_F16:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[29;2~", 7);
+			else
+				vte_write(vte, ESC "[29~", 5);
+			return true;
+		case XKB_KEY_F17:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[31;2~", 7);
+			else
+				vte_write(vte, ESC "[31~", 5);
+			return true;
+		case XKB_KEY_F18:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[32;2~", 7);
+			else
+				vte_write(vte, ESC "[32~", 5);
+			return true;
+		case XKB_KEY_F19:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[33;2~", 7);
+			else
+				vte_write(vte, ESC "[33~", 5);
+			return true;
+		case XKB_KEY_F20:
+			if (mods & TSM_SHIFT_MASK)
+				vte_write(vte, ESC "[34;2~", 7);
+			else
+				vte_write(vte, ESC "[34~", 5);
+			return true;
 	}
 
 	if (unicode != TSM_VTE_INVALID) {
 		if (vte->flags & TSM_VTE_FLAG_7BIT_MODE) {
 			val = unicode;
 			if (unicode & 0x80) {
-				llog_debug(vte, "invalid keyboard input in 7bit mode U+%x; mapping to '?'", unicode);
+				llog_debug(vte, "invalid keyboard input in 7bit mode U+%x; mapping to '?'",
+					   unicode);
 				val = '?';
 			}
 			vte_write(vte, &val, 1);
 		} else if (vte->flags & TSM_VTE_FLAG_8BIT_MODE) {
 			val = unicode;
 			if (unicode > 0xff) {
-				llog_debug(vte, "invalid keyboard input in 8bit mode U+%x; mapping to '?'", unicode);
+				llog_debug(vte, "invalid keyboard input in 8bit mode U+%x; mapping to '?'",
+					   unicode);
 				val = '?';
 			}
 			vte_write_raw(vte, &val, 1);
@@ -5148,18 +5437,35 @@ bool tsm_vte_handle_keyboard(struct tsm_vte *vte, uint32_t keysym, uint32_t asci
 	return false;
 }
 
-bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int cell_y, unsigned int pixel_x,
-						  unsigned int pixel_y, unsigned int button, unsigned int event,
-						  unsigned char modifiers)
+SHL_EXPORT
+bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x,
+		unsigned int cell_y, unsigned int pixel_x, unsigned int pixel_y,
+		unsigned int button, unsigned int event, unsigned char modifiers)
 {
 	char buffer[24];
 	unsigned char reply_flags = 0;
-	bool pressed = event & TSM_MOUSE_EVENT_PRESSED;
+	bool pressed;
+
+	if (!vte)
+		return false;
+
+	pressed = event & TSM_MOUSE_EVENT_PRESSED;
 
 	/* drop move event if we don't wait for move events */
-	if ((vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10 || vte->mouse_event != TSM_VTE_MOUSE_EVENT_ANY)
-		&& (event & TSM_MOUSE_EVENT_MOVED)) {
+	/* In mode 1002 (BTN), accept MOVED with button pressed (drag, button >= 32) */
+	/* In mode 1003 (ANY), accept all MOVED events */
+	bool is_drag = (button >= 32 && button <= 34);
+	if ((vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10 || vte->mouse_mode == TSM_VTE_MOUSE_MODE_VT200 ||
+	     (vte->mouse_event == TSM_VTE_MOUSE_EVENT_BTN && !is_drag) ||
+	     (vte->mouse_event != TSM_VTE_MOUSE_EVENT_BTN && vte->mouse_event != TSM_VTE_MOUSE_EVENT_ANY)) &&
+	    (event & TSM_MOUSE_EVENT_MOVED)) {
 		return false;
+	}
+
+	if (button == TSM_MOUSE_BUTTON_WHEEL_UP) {
+		button = 64;
+	} else if (button == TSM_MOUSE_BUTTON_WHEEL_DOWN) {
+		button = 65;
 	}
 
 	if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_SGR || vte->mouse_mode == TSM_VTE_MOUSE_MODE_PIXEL) {
@@ -5168,16 +5474,13 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int
 		cell_x++;
 		cell_y++;
 
-		if (button == TSM_MOUSE_BUTTON_WHEEL_UP) {
-			button = 64;
-		} else if (button == TSM_MOUSE_BUTTON_WHEEL_DOWN) {
-			button = 65;
-		}
-
 		reply_flags = button | modifiers;
 	}
 
-	if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10) {
+	if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10 || vte->mouse_mode == TSM_VTE_MOUSE_MODE_VT200) {
+		if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10 && (event & TSM_MOUSE_EVENT_RELEASED))
+			return false;
+
 		/* + 0x20 to start in the range of visible characters
 		 * and + 1 to start at 1,1 */
 		cell_x += 0x21;
@@ -5197,36 +5500,49 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int
 			button = 3;
 		}
 
+		if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10)
+			modifiers = 0;
+
 		reply_flags = (button | modifiers) + 0x20;
-		snprintf((char *) &buffer, sizeof(buffer), "\e[M%c%c%c", reply_flags, cell_x, cell_y);
+		snprintf((char *) &buffer, sizeof(buffer), ESC "[M%c%c%c", reply_flags, cell_x, cell_y);
 
 		vte_write(vte, buffer, strlen(buffer));
 		return true;
-	} else if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_SGR && vte->mouse_event) {
+	} else if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_SGR) {
 		if (event & TSM_MOUSE_EVENT_MOVED) {
 			if (cell_x == vte->mouse_last_col && cell_y == vte->mouse_last_row) {
 				return false;
 			}
 
-			reply_flags = 35;
+			/* For drags (button >= 32), use actual button value from reply_flags.
+			 * For hover motion (button < 32, only in mode ANY), use 35 (move marker). */
+			if (button < 32) {
+				reply_flags = 35;
+			}
+			/* else: reply_flags already set to button | modifiers for drags */
 			pressed = true;
 
 			vte->mouse_last_col = cell_x;
 			vte->mouse_last_row = cell_y;
 		}
 
-		snprintf((char *) &buffer, sizeof(buffer), "\e[<%d;%d;%d%c", reply_flags, cell_x, cell_y,
+		snprintf((char *) &buffer, sizeof(buffer), ESC "[<%d;%d;%d%c", reply_flags, cell_x, cell_y,
 				 pressed ? 'M' : 'm');
 
 		vte_write(vte, buffer, strlen(buffer));
 		return true;
-	} else if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_PIXEL && vte->mouse_event) {
+	} else if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_PIXEL) {
 		if (event == TSM_MOUSE_EVENT_MOVED) {
-			reply_flags = 35;
+			/* For drags (button >= 32), use actual button value from reply_flags.
+			 * For hover motion (button < 32, only in mode ANY), use 35 (move marker). */
+			if (button < 32) {
+				reply_flags = 35;
+			}
+			/* else: reply_flags already set to button | modifiers for drags */
 			pressed = true;
 		}
 
-		snprintf((char *) &buffer, sizeof(buffer), "\e[<%d;%d;%d%c", reply_flags, pixel_x, pixel_y,
+		snprintf((char *) &buffer, sizeof(buffer), ESC "[<%d;%d;%d%c", reply_flags, pixel_x, pixel_y,
 				 pressed ? 'M' : 'm');
 
 		vte_write(vte, buffer, strlen(buffer));
@@ -5234,4 +5550,27 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x, unsigned int
 	}
 
 	return false;
+}
+
+SHL_EXPORT
+void tsm_vte_paste(struct tsm_vte *vte, const char *data)
+{
+	if (!vte || !data)
+		return;
+
+	if (vte->bracketed_paste) {
+		const char start[] = ESC "[200~";
+		const char end[] = ESC "[201~";
+		char *buf;
+		size_t len;
+
+		len = strlen(data) + sizeof(start) + sizeof(end) + 1;
+		buf = malloc(len);
+		if (!buf)
+			return;
+		snprintf(buf, len, "%s%s%s", start, data, end);
+		vte_write(vte, buf, strlen(buf));
+		free(buf);
+	} else
+		vte_write(vte, data, strlen(data));
 }

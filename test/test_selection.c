@@ -203,9 +203,7 @@ START_TEST(test_screen_copy_line_scrolled)
 	tsm_screen_selection_target(screen, 14, 39);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 39);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, 39);
 
 	/* force the selected text to scroll up */
 	tsm_screen_newline(screen);
@@ -217,9 +215,7 @@ START_TEST(test_screen_copy_line_scrolled)
 	tsm_screen_newline(screen);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 32);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, 32);
 
 	r = tsm_screen_selection_copy(screen, &str);
 	ck_assert_ptr_ne(NULL, str);
@@ -267,7 +263,6 @@ START_TEST(test_screen_copy_lines)
 	str = NULL;
 
 	/* Select "This is a copy test\nfor a selection" from top left and to bottom right copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 0, 2);
 	tsm_screen_selection_target(screen, 14, 3);
 
@@ -278,7 +273,6 @@ START_TEST(test_screen_copy_lines)
 	str = NULL;
 
 	/* Select all text excluding the first 3 spaces and the trailing '-' chars from bottom right to top left and copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 41, 4);
 	tsm_screen_selection_target(screen, 3, 1);
 
@@ -321,9 +315,7 @@ START_TEST(test_screen_copy_lines_scrolled)
 	tsm_screen_selection_target(screen, 5, 39);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 37);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 39);
 
 	/* force the selected text to scroll up */
 	tsm_screen_newline(screen);
@@ -335,9 +327,7 @@ START_TEST(test_screen_copy_lines_scrolled)
 	tsm_screen_newline(screen);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 30);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 32);
 
 	r = tsm_screen_selection_copy(screen, &str);
 	ck_assert_ptr_ne(NULL, str);
@@ -462,9 +452,7 @@ START_TEST(test_screen_copy_line_sb_scrolled)
 	tsm_screen_selection_target(screen, 14, 0);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, 0);
 
 	/* force the selected text to scroll up */
 	for (int i = 0; i < 40; i++) {
@@ -472,10 +460,8 @@ START_TEST(test_screen_copy_line_sb_scrolled)
 	}
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, -1);
 	ck_assert_ptr_ne(screen->sel_start.line, NULL);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, -1);
 	ck_assert_ptr_ne(screen->sel_end.line, NULL);
 
 	r = tsm_screen_selection_copy(screen, &str);
@@ -496,10 +482,8 @@ START_TEST(test_screen_copy_line_sb_scrolled)
 	tsm_screen_selection_target(screen, 14, 0);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_ptr_ne(screen->sel_start.line, NULL);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, 0);
 	ck_assert_ptr_ne(screen->sel_end.line, NULL);
 
 	tsm_screen_newline(screen);
@@ -507,10 +491,8 @@ START_TEST(test_screen_copy_line_sb_scrolled)
 	tsm_screen_newline(screen);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_ptr_ne(screen->sel_start.line, NULL);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, 0);
 	ck_assert_ptr_ne(screen->sel_end.line, NULL);
 
 	r = tsm_screen_selection_copy(screen, &str);
@@ -549,26 +531,16 @@ START_TEST(test_screen_copy_line_sb_scrolled_invalid)
 	tsm_screen_selection_target(screen, 14, 0);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, 0);
 
 	/* force the selected text to scroll up */
 	for (i = 0; i < 40; i++) {
 		tsm_screen_newline(screen);
 	}
 
-	/*
-	 * sel_start.y == -1, sel_start.line == NULL
-	 * sel_end.y == -1, sel_end.line == NULL
-	 *
-	 * => Invalid selection
-	 */
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, -1);
 	ck_assert_ptr_eq(screen->sel_start.line, NULL);
 	ck_assert_int_eq(screen->sel_end.x, 14);
-	ck_assert_int_eq(screen->sel_end.y, -1);
 	ck_assert_ptr_eq(screen->sel_end.line, NULL);
 
 	r = tsm_screen_selection_copy(screen, &str);
@@ -630,7 +602,6 @@ START_TEST(test_screen_copy_lines_sb)
 	str = NULL;
 
 	/* Select "This is a copy test\nfor a selection" from top left and to bottom right copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 0, 2);
 	tsm_screen_selection_target(screen, 14, 3);
 
@@ -641,9 +612,11 @@ START_TEST(test_screen_copy_lines_sb)
 	str = NULL;
 
 	/* Select all text excluding the first 3 spaces and the trailing '-' chars from bottom right to top left and copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 41, 4);
 	tsm_screen_selection_target(screen, 3, 1);
+
+	ck_assert_int_eq(screen->sel_start.x, 3);
+	ck_assert_int_eq(screen->sel_end.x, 41);
 
 	r = tsm_screen_selection_copy(screen, &str);
 	ck_assert_ptr_ne(NULL, str);
@@ -652,7 +625,6 @@ START_TEST(test_screen_copy_lines_sb)
 	str = NULL;
 
 	/* Select from scroll back buffer and the screen from top left to bottom right and copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 0, 4);
 	tsm_screen_selection_target(screen, 18, 6);
 
@@ -663,9 +635,11 @@ START_TEST(test_screen_copy_lines_sb)
 	str = NULL;
 
 	/* Select from scroll back buffer and the screen from bottom right to top left and copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 18, 6);
 	tsm_screen_selection_target(screen, 0, 4);
+
+	ck_assert_int_eq(screen->sel_start.x, 0);
+	ck_assert_int_eq(screen->sel_end.x, 18);
 
 	r = tsm_screen_selection_copy(screen, &str);
 	ck_assert_ptr_ne(NULL, str);
@@ -674,7 +648,6 @@ START_TEST(test_screen_copy_lines_sb)
 	str = NULL;
 
 	/* Select from scroll back buffer and the screen from bottom right to top left and copy it */
-	tsm_screen_reset(screen);
 	tsm_screen_selection_start(screen, 8, 6);
 	tsm_screen_selection_target(screen, 7, 4);
 
@@ -719,9 +692,7 @@ START_TEST(test_screen_copy_lines_sb_scrolled)
 	tsm_screen_selection_target(screen, 5, 2);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 2);
 
 	/* force the selected text to scroll into the sb */
 	for (i = 0; i < 40; i++) {
@@ -729,10 +700,8 @@ START_TEST(test_screen_copy_lines_sb_scrolled)
 	}
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, -1);
 	ck_assert_ptr_ne(screen->sel_start.line, NULL);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, -1);
 	ck_assert_ptr_ne(screen->sel_end.line, NULL);
 	ck_assert_ptr_ne(screen->sel_start.line, screen->sel_end.line);
 
@@ -754,19 +723,15 @@ START_TEST(test_screen_copy_lines_sb_scrolled)
 	tsm_screen_selection_target(screen, 5, 2);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 0);
 
 	tsm_screen_newline(screen);
 	tsm_screen_newline(screen);
 	tsm_screen_newline(screen);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_ptr_ne(screen->sel_start.line, NULL);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 0);
 	ck_assert_ptr_ne(screen->sel_end.line, NULL);
 	ck_assert_ptr_ne(screen->sel_start.line, screen->sel_end.line);
 
@@ -810,9 +775,7 @@ START_TEST(test_screen_copy_lines_sb_scrolled_cut_off)
 	tsm_screen_selection_target(screen, 5, 2);
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, 0);
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 2);
 
 	/* force the selected text to scroll up */
 	for (i = 0; i < 39; i++) {
@@ -820,17 +783,105 @@ START_TEST(test_screen_copy_lines_sb_scrolled_cut_off)
 	}
 
 	ck_assert_int_eq(screen->sel_start.x, 3);
-	ck_assert_int_eq(screen->sel_start.y, -1);
-	ck_assert_ptr_eq(screen->sel_start.line, NULL);
+	ck_assert(!is_in_scrollback(&screen->sel_start));
 	ck_assert_int_eq(screen->sel_end.x, 5);
-	ck_assert_int_eq(screen->sel_end.y, 0);
-	ck_assert_ptr_eq(screen->sel_end.line, NULL);
+	ck_assert(!is_in_scrollback(&screen->sel_end));
 
 	r = tsm_screen_selection_copy(screen, &str);
 	ck_assert_ptr_ne(NULL, str);
 	ck_assert_str_eq("Line 3", str);
 	free(str);
 	str = NULL;
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
+
+static void check_sb_pos(struct tsm_screen *screen)
+{
+	struct line *line = shl_dlist_first(&screen->sb.list, struct line, list);
+	int count = 0;
+
+	if (!screen->sb.pos) {
+		ck_assert_int_eq(screen->sb.pos_num, screen->sb.count);
+		return;
+	}
+
+	ck_assert_int_le(screen->sb.pos_num, screen->sb.count);
+
+	while (line && line != screen->sb.pos) {
+		count++;
+		line = shl_dlist_next(line, &screen->sb.list, list);
+	}
+
+	ck_assert_int_eq(count, screen->sb.pos_num);
+}
+
+static void write_random_string(struct tsm_screen *screen, int count)
+{
+	char str[201];
+	int len = rand() % 100;
+	int i, c;
+
+	for (c = 0; c < count; c++) {
+		for (i = 0; i < len; i++)
+			str[i] = ' ' + rand() % 95;
+		str[len] = '\0';
+		write_string(screen, str);
+		tsm_screen_newline(screen);
+	}
+}
+
+START_TEST(test_screen_robustness)
+{
+	struct tsm_screen *screen;
+	int sb_size = 50;
+	int size_x, size_y;
+	int r, i, j;
+	char *str = NULL;
+
+
+	srand(0x12345678);
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+
+	tsm_screen_set_max_sb(screen, sb_size);
+
+	write_random_string(screen, 60);
+
+	check_sb_pos(screen);
+
+	for (i = 0; i < 100; i++) {
+		size_x =  1 + rand() % 100;
+		size_y =  1 + rand() % 100;
+		r = tsm_screen_resize(screen, size_x, size_y);
+		ck_assert_int_eq(r, 0);
+		check_sb_pos(screen);
+		tsm_screen_sb_up(screen, rand() % sb_size);
+		check_sb_pos(screen);
+		tsm_screen_sb_down(screen, rand() % sb_size);
+		check_sb_pos(screen);
+		tsm_screen_selection_start(screen, rand() % size_x, rand() % size_y);
+		tsm_screen_selection_target(screen, rand() % size_x, rand() % size_y);
+		for (j = 0; j < 20; j++) {
+			r = tsm_screen_selection_copy(screen, &str);
+			ck_assert_int_ge(r, 0);
+			if (str) {
+				free(str);
+				str = NULL;
+			}
+			tsm_screen_sb_up(screen, sb_size );
+			check_sb_pos(screen);
+			tsm_screen_sb_down(screen, rand() % sb_size);
+			check_sb_pos(screen);
+		}
+		write_random_string(screen, rand() % 100);
+	}
 
 	tsm_screen_unref(screen);
 	screen = NULL;
@@ -850,6 +901,7 @@ TEST_DEFINE_CASE(misc)
 	TEST(test_screen_copy_lines_sb)
 	TEST(test_screen_copy_lines_sb_scrolled)
 	TEST(test_screen_copy_lines_sb_scrolled_cut_off)
+	TEST(test_screen_robustness)
 TEST_END_CASE
 
 TEST_DEFINE(

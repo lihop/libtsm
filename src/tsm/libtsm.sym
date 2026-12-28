@@ -132,3 +132,36 @@ global:
 	tsm_screen_sb_get_line_count;
 	tsm_screen_sb_get_line_pos;
 } LIBTSM_4;
+
+LIBTSM_4_3 {
+global:
+	tsm_screen_selection_word;
+} LIBTSM_4_1;
+
+LIBTSM_4_4 {
+global:
+	tsm_vte_paste;
+} LIBTSM_4_3;
+
+LIBTSM_4_5 {
+global:
+	tsm_vte_set_bell_cb;
+	tsm_vte_set_led_cb;
+} LIBTSM_4_4;
+
+LIBTSM_4_6 {
+global:
+	tsm_screen_draw2;
+} LIBTSM_4_5;
+
+LIBTSM_4_7 {
+global:
+	tsm_screen_get_cursor_style;
+	tsm_screen_set_cursor_style;
+} LIBTSM_4_6;
+
+LIBTSM_4_8 {
+global:
+	tsm_screen_get_cursor_blinking_rate_ms;
+	tsm_screen_set_cursor_blinking_rate_ms;
+} LIBTSM_4_7;

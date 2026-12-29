@@ -561,6 +561,36 @@ START_TEST(test_vte_bell_data)
 }
 END_TEST
 
+START_TEST(test_vte_alternate_scroll_mode)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	char expected_output;
+	int r;
+
+	r = tsm_screen_new(&screen, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	r = tsm_vte_new(&vte, screen, checking_write_cb, &expected_output, log_cb, NULL);
+	ck_assert_int_eq(r, 0);
+
+	ck_assert(tsm_vte_get_flags(vte) & TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE);
+
+	tsm_vte_input(vte, "\033[?1007l", 8);
+	ck_assert(!(tsm_vte_get_flags(vte) & TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE));
+
+	tsm_vte_input(vte, "\033[?1007h", 8);
+	ck_assert(tsm_vte_get_flags(vte) & TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE);
+
+	tsm_vte_input(vte, "\033[?1007l", 8);
+	tsm_vte_hard_reset(vte);
+	ck_assert(tsm_vte_get_flags(vte) & TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
 TEST_DEFINE_CASE(misc)
 	TEST(test_vte_init)
 	TEST(test_vte_null)
@@ -569,6 +599,7 @@ TEST_DEFINE_CASE(misc)
 	TEST(test_vte_osc4)
 	TEST(test_vte_backspace_key)
 	TEST(test_vte_get_flags)
+	TEST(test_vte_alternate_scroll_mode)
 	TEST(test_vte_decrqm_no_reset)
 	TEST(test_vte_csi_cursor_up_down)
 TEST_END_CASE

@@ -357,6 +357,7 @@ struct tsm_vte;
 #define TSM_VTE_FLAG_BACKGROUND_COLOR_ERASE_MODE	0x00008000 /* Set background color on erase (bce) */
 #define TSM_VTE_FLAG_PREPEND_ESCAPE			0x00010000 /* Prepend escape character to next output */
 #define TSM_VTE_FLAG_TITE_INHIBIT_MODE			0x00020000 /* Prevent switching to alternate screen buffer */
+#define TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE		0x00040000 /* DECSET 1007: wheel sends cursor keys on the alternate screen */
 
 /* keep in sync with shl_xkb_mods */
 enum tsm_vte_modifier {

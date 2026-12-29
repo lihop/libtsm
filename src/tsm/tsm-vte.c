@@ -143,6 +143,7 @@ enum parser_action {
 #define FLAG_BACKGROUND_COLOR_ERASE_MODE 0x00008000 /* Set background color on erase (bce) */
 #define FLAG_PREPEND_ESCAPE 0x00010000              /* Prepend escape character to next output */
 #define FLAG_TITE_INHIBIT_MODE 0x00020000           /* Prevent switching to alternate screen buffer */
+#define FLAG_ALTERNATE_SCROLL_MODE 0x00040000       /* Wheel sends cursor keys on the alternate screen */
 
 struct vte_saved_state {
 	unsigned int cursor_x;
@@ -863,6 +864,7 @@ void tsm_vte_reset(struct tsm_vte *vte)
 	vte->flags |= TSM_VTE_FLAG_SEND_RECEIVE_MODE;
 	vte->flags |= TSM_VTE_FLAG_AUTO_WRAP_MODE;
 	vte->flags |= TSM_VTE_FLAG_BACKGROUND_COLOR_ERASE_MODE;
+	vte->flags |= TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE;
 	tsm_screen_reset(vte->con);
 	tsm_screen_set_flags(vte->con, TSM_SCREEN_AUTO_WRAP);
 
@@ -1745,6 +1747,9 @@ static void csi_mode(struct tsm_vte *vte, bool set)
 			else if (vte->mouse_track == (unsigned int)vte->csi_argv[i])
 				vte->mouse_track = 0;
 			vte_update_mouse(vte);
+			continue;
+		case 1007: /* Alternate scroll mode */
+			set_reset_flag(vte, set, TSM_VTE_FLAG_ALTERNATE_SCROLL_MODE);
 			continue;
 		case 12: /* blinking cursor */
 			/* TODO: implement */

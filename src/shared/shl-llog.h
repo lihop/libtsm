@@ -61,10 +61,10 @@
 #include <stdlib.h>
 
 #ifdef _MSC_VER
-#define UNUSED
+#define LLOG_UNUSED
 #define VALIDATE_PRINTF(a,b)
 #else
-#define UNUSED __attribute__((__unused__))
+#define LLOG_UNUSED __attribute__((__unused__))
 #define VALIDATE_PRINTF(a,b) __attribute__((format(printf, (a), (b))))
 #endif
 
@@ -112,7 +112,7 @@ void llog_format(llog_submit_t llog,
 }
 
 #ifndef LLOG_SUBSYSTEM
-static const char *LLOG_SUBSYSTEM UNUSED;
+static const char *LLOG_SUBSYSTEM LLOG_UNUSED;
 #endif
 
 #define LLOG_DEFAULT __FILE__, __LINE__, __func__, LLOG_SUBSYSTEM

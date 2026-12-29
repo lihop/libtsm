@@ -42,6 +42,242 @@ static void write_string(struct tsm_screen *screen, const char *str)
 	}
 }
 
+static void vte_write_cb(struct tsm_vte *vte, const char *u8, size_t len,
+				 void *data)
+{
+	(void)vte;
+	(void)u8;
+	(void)len;
+	(void)data;
+}
+
+START_TEST(test_screen_selection_overwrite)
+{
+	struct tsm_screen *screen;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+
+	tsm_screen_move_to(screen, 0, 2);
+	write_string(screen, "ROW03 cccc");
+	tsm_screen_selection_start(screen, 0, 2);
+	tsm_screen_selection_target(screen, 9, 2);
+
+	tsm_screen_move_to(screen, 0, 2);
+	write_string(screen, "ROW03 XXXX");
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, -ENOENT);
+	ck_assert_ptr_eq(str, NULL);
+
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_rewrite_identical)
+{
+	struct tsm_screen *screen;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+
+	tsm_screen_move_to(screen, 0, 2);
+	write_string(screen, "ROW03 cccc");
+	tsm_screen_selection_start(screen, 0, 2);
+	tsm_screen_selection_target(screen, 9, 2);
+
+	tsm_screen_move_to(screen, 0, 2);
+	write_string(screen, "ROW03 cccc");
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, -ENOENT);
+	ck_assert_ptr_eq(str, NULL);
+
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_erase)
+{
+	struct tsm_screen *screen;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+
+	write_string(screen, "ROW03 cccc");
+	tsm_screen_selection_start(screen, 4, 0);
+	tsm_screen_selection_target(screen, 7, 0);
+
+	tsm_screen_move_to(screen, 5, 0);
+	tsm_screen_erase_chars(screen, 1);
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, -ENOENT);
+	ck_assert_ptr_eq(str, NULL);
+
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_write_outside)
+{
+	struct tsm_screen *screen;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+
+	write_string(screen, "ROW03 cccc");
+	tsm_screen_selection_start(screen, 0, 0);
+	tsm_screen_selection_target(screen, 3, 0);
+
+	tsm_screen_move_to(screen, 5, 0);
+	write_string(screen, "X");
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 4);
+	ck_assert_str_eq(str, "ROW0");
+	free(str);
+
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_csi_scroll)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+	r = tsm_vte_new(&vte, screen, vte_write_cb, NULL, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	{
+		const char *input = "\e[1;1HROW01 aaaa\e[2;1HROW02 bbbb"
+				    "\e[3;1HROW03 cccc\e[4;1HROW04 dddd";
+		tsm_vte_input(vte, input, strlen(input));
+	}
+	tsm_screen_selection_start(screen, 0, 2);
+	tsm_screen_selection_target(screen, 9, 2);
+
+	tsm_vte_input(vte, "\e[1S", 4);
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 10);
+	ck_assert_str_eq(str, "ROW03 cccc");
+	free(str);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_alt_scroll_up)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+	r = tsm_vte_new(&vte, screen, vte_write_cb, NULL, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_input(vte, "\e[?1049hTOP", 11);
+	tsm_screen_selection_start(screen, 0, 0);
+	tsm_screen_selection_target(screen, 2, 0);
+	tsm_vte_input(vte, "\e[1S", 4);
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, -ENOENT);
+	ck_assert_ptr_eq(str, NULL);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_main_scroll_up)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+	tsm_screen_set_max_sb(screen, 10);
+	r = tsm_vte_new(&vte, screen, vte_write_cb, NULL, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_input(vte, "TOP", 3);
+	tsm_screen_selection_start(screen, 0, 0);
+	tsm_screen_selection_target(screen, 2, 0);
+	tsm_vte_input(vte, "\e[1S", 4);
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 3);
+	ck_assert_str_eq(str, "TOP");
+	free(str);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_screen_selection_scroll_down)
+{
+	struct tsm_screen *screen;
+	struct tsm_vte *vte;
+	char *str = NULL;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 80, 40);
+	ck_assert_int_eq(r, 0);
+	r = tsm_vte_new(&vte, screen, vte_write_cb, NULL, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+
+	tsm_vte_input(vte, "\e[40;1HBOT", 10);
+	tsm_screen_selection_start(screen, 0, 39);
+	tsm_screen_selection_target(screen, 2, 39);
+	tsm_vte_input(vte, "\e[1T", 4);
+
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, -ENOENT);
+	ck_assert_ptr_eq(str, NULL);
+
+	tsm_vte_unref(vte);
+	tsm_screen_unref(screen);
+}
+END_TEST
+
 START_TEST(test_screen_copy_incomplete)
 {
 	struct tsm_screen *screen;
@@ -889,6 +1125,14 @@ START_TEST(test_screen_robustness)
 END_TEST
 
 TEST_DEFINE_CASE(misc)
+	TEST(test_screen_selection_overwrite)
+	TEST(test_screen_selection_rewrite_identical)
+	TEST(test_screen_selection_erase)
+	TEST(test_screen_selection_write_outside)
+	TEST(test_screen_selection_csi_scroll)
+	TEST(test_screen_selection_alt_scroll_up)
+	TEST(test_screen_selection_main_scroll_up)
+	TEST(test_screen_selection_scroll_down)
 	TEST(test_screen_copy_incomplete)
 	TEST(test_screen_copy_one_cell)
 	TEST(test_screen_copy_line)

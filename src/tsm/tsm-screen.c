@@ -201,6 +201,74 @@ static void clear_selection_on_line(struct tsm_screen *con, struct line *line)
 		con->sel_end.line = NULL;
 }
 
+static bool selection_line_is_selected(struct tsm_screen *con,
+					       struct line *line)
+{
+	struct selection_pos *start = &con->sel_start;
+	struct selection_pos *end = &con->sel_end;
+	int start_idx = -1, end_idx = -1, line_idx = -1;
+	unsigned int i;
+
+	if (!con->sel_active || !start->line || !end->line)
+		return false;
+
+	if (line->sb_id) {
+		if (!start->line->sb_id || !end->line->sb_id)
+			return false;
+		return line->sb_id >= start->line->sb_id &&
+		       line->sb_id <= end->line->sb_id;
+	}
+
+	if (start->line->sb_id) {
+		if (end->line->sb_id)
+			return false;
+		for (i = 0; i < con->size_y; ++i) {
+			if (con->lines[i] == line)
+				line_idx = i;
+			if (con->lines[i] == end->line)
+				end_idx = i;
+		}
+		return line_idx >= 0 && end_idx >= 0 && line_idx <= end_idx;
+	}
+
+	if (end->line->sb_id)
+		return false;
+
+	for (i = 0; i < con->size_y; ++i) {
+		if (con->lines[i] == start->line)
+			start_idx = i;
+		if (con->lines[i] == end->line)
+			end_idx = i;
+	}
+
+	if (start_idx < 0 || end_idx < 0)
+		return false;
+
+	for (i = (unsigned int)start_idx; i <= (unsigned int)end_idx; ++i)
+		if (con->lines[i] == line)
+			return true;
+
+	return false;
+}
+
+static bool selection_range_is_selected(struct tsm_screen *con,
+					       struct line *line,
+					       unsigned int from,
+					       unsigned int to)
+{
+	if (from > to)
+		return false;
+
+	if (!selection_line_is_selected(con, line))
+		return false;
+	if (line == con->sel_start.line && to < con->sel_start.x)
+		return false;
+	if (line == con->sel_end.line && from > con->sel_end.x)
+		return false;
+
+	return true;
+}
+
 /* This links the given line into the scrollback-buffer */
 static void link_to_scrollback(struct tsm_screen *con, struct line *line)
 {
@@ -317,6 +385,8 @@ static void screen_scroll_up(struct tsm_screen *con, unsigned int num)
 			link_to_scrollback(con, con->lines[pos]);
 		} else {
 			cache[i] = con->lines[pos];
+			if (selection_line_is_selected(con, cache[i]))
+				tsm_screen_selection_reset(con);
 			for (j = 0; j < con->size_x; ++j)
 				screen_cell_init(con, &cache[i]->cells[j]);
 		}
@@ -356,6 +426,8 @@ static void screen_scroll_down(struct tsm_screen *con, unsigned int num)
 
 	for (i = 0; i < num; ++i) {
 		cache[i] = con->lines[con->margin_bottom - i];
+		if (selection_line_is_selected(con, cache[i]))
+			tsm_screen_selection_reset(con);
 		for (j = 0; j < con->size_x; ++j)
 			screen_cell_init(con, &cache[i]->cells[j]);
 	}
@@ -375,7 +447,7 @@ static void screen_write(struct tsm_screen *con, unsigned int x,
 			  const struct tsm_screen_attr *attr)
 {
 	struct line *line;
-	unsigned int i;
+	unsigned int i, end;
 
 	if (!len)
 		return;
@@ -386,12 +458,20 @@ static void screen_write(struct tsm_screen *con, unsigned int x,
 	}
 
 	line = con->lines[y];
+	end = x + len;
+	if (end < x || end > con->size_x)
+		end = con->size_x;
+	--end;
 
 	if ((con->flags & TSM_SCREEN_INSERT_MODE) &&
 	    (int)x < ((int)con->size_x - len)) {
+		if (selection_range_is_selected(con, line, x, con->size_x - 1))
+			tsm_screen_selection_reset(con);
 		line->age = con->age_cnt;
 		memmove(&line->cells[x + len], &line->cells[x],
 			sizeof(struct cell) * (con->size_x - len - x));
+	} else if (selection_range_is_selected(con, line, x, end)) {
+		tsm_screen_selection_reset(con);
 	}
 
 	line->cells[x].age = con->age_cnt;
@@ -414,6 +494,9 @@ static void screen_erase_region(struct tsm_screen *con,
 				 bool protect)
 {
 	unsigned int to;
+	unsigned int selected_from, selected_to;
+	bool selection_changed = false;
+	bool line_selected;
 	struct line *line;
 
 	/* TODO: more sophisticated ageing */
@@ -435,14 +518,31 @@ static void screen_erase_region(struct tsm_screen *con,
 			to = x_to;
 		else
 			to = con->size_x - 1;
+		line_selected = selection_range_is_selected(con, line, x_from, to);
+		selected_from = x_from;
+		selected_to = to;
+		if (line_selected) {
+			if (line == con->sel_start.line &&
+			    selected_from < con->sel_start.x)
+				selected_from = con->sel_start.x;
+			if (line == con->sel_end.line &&
+			    selected_to > con->sel_end.x)
+				selected_to = con->sel_end.x;
+		}
 		for ( ; x_from <= to; ++x_from) {
 			if (protect && line->cells[x_from].attr.protect)
 				continue;
+			if (line_selected && x_from >= selected_from &&
+			    x_from <= selected_to)
+				selection_changed = true;
 
 			screen_cell_init(con, &line->cells[x_from]);
 		}
 		x_from = 0;
 	}
+
+	if (selection_changed)
+		tsm_screen_selection_reset(con);
 }
 
 static inline unsigned int to_abs_x(struct tsm_screen *con, unsigned int x)
@@ -1393,6 +1493,7 @@ SHL_EXPORT
 void tsm_screen_insert_lines(struct tsm_screen *con, unsigned int num)
 {
 	unsigned int i, j, max;
+	bool selection_changed = false;
 
 	if (!con || !num)
 		return;
@@ -1413,6 +1514,14 @@ void tsm_screen_insert_lines(struct tsm_screen *con, unsigned int num)
 
 	for (i = 0; i < num; ++i) {
 		cache[i] = con->lines[con->margin_bottom - i];
+		if (selection_line_is_selected(con, cache[i]))
+			selection_changed = true;
+	}
+
+	if (selection_changed)
+		tsm_screen_selection_reset(con);
+
+	for (i = 0; i < num; ++i) {
 		for (j = 0; j < con->size_x; ++j)
 			screen_cell_init(con, &cache[i]->cells[j]);
 	}
@@ -1434,6 +1543,7 @@ SHL_EXPORT
 void tsm_screen_delete_lines(struct tsm_screen *con, unsigned int num)
 {
 	unsigned int i, j, max;
+	bool selection_changed = false;
 
 	if (!con || !num)
 		return;
@@ -1454,6 +1564,14 @@ void tsm_screen_delete_lines(struct tsm_screen *con, unsigned int num)
 
 	for (i = 0; i < num; ++i) {
 		cache[i] = con->lines[con->cursor_y + i];
+		if (selection_line_is_selected(con, cache[i]))
+			selection_changed = true;
+	}
+
+	if (selection_changed)
+		tsm_screen_selection_reset(con);
+
+	for (i = 0; i < num; ++i) {
 		for (j = 0; j < con->size_x; ++j)
 			screen_cell_init(con, &cache[i]->cells[j]);
 	}
@@ -1495,6 +1613,9 @@ void tsm_screen_insert_chars(struct tsm_screen *con, unsigned int num)
 	mv = max - num;
 
 	cells = con->lines[con->cursor_y]->cells;
+	if (selection_range_is_selected(con, con->lines[con->cursor_y],
+					con->cursor_x, con->size_x - 1))
+		tsm_screen_selection_reset(con);
 	if (mv)
 		memmove(&cells[con->cursor_x + num],
 			&cells[con->cursor_x],
@@ -1529,6 +1650,9 @@ void tsm_screen_repeat_char(struct tsm_screen *con, unsigned int num)
 		num = max;
 
 	cells = con->lines[con->cursor_y]->cells;
+	if (selection_range_is_selected(con, con->lines[con->cursor_y],
+					con->cursor_x, con->cursor_x + num - 1))
+		tsm_screen_selection_reset(con);
 	for (i = 0; i < num; i++)
 		cells[con->cursor_x + i] = cells[con->cursor_x - 1];
 	con->cursor_x += num;
@@ -1558,6 +1682,9 @@ void tsm_screen_delete_chars(struct tsm_screen *con, unsigned int num)
 	mv = max - num;
 
 	cells = con->lines[con->cursor_y]->cells;
+	if (selection_range_is_selected(con, con->lines[con->cursor_y],
+					con->cursor_x, con->size_x - 1))
+		tsm_screen_selection_reset(con);
 	if (mv) {
 		memmove(&cells[con->cursor_x],
 			&cells[con->cursor_x + num],

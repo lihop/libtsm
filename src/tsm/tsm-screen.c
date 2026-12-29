@@ -690,18 +690,6 @@ unsigned int tsm_screen_get_height(struct tsm_screen *con)
 	return con->size_y;
 }
 
-static bool line_is_empty(const struct tsm_screen *con, const struct line *line)
-{
-	unsigned int i;
-
-	for (i = 0; i < line->size && i < con->size_x; i++) {
-		if (line->cells[i].ch)
-			return false;
-	}
-
-	return true;
-}
-
 SHL_EXPORT
 int tsm_screen_resize(struct tsm_screen *con, unsigned int x,
 		      unsigned int y)

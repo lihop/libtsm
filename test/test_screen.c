@@ -291,11 +291,86 @@ START_TEST(test_screen_sb_get_line_pos)
 END_TEST
 
 
+static void write_line(struct tsm_screen *screen, char ch)
+{
+	struct tsm_screen_attr attr;
+
+	memset(&attr, 0, sizeof(attr));
+	tsm_screen_write(screen, ch, &attr);
+	tsm_screen_newline(screen);
+}
+
+/* Counts the lines, in scrollback and on screen, that start with ch. */
+static int count_lines(struct tsm_screen *screen, char ch)
+{
+	struct shl_dlist *iter;
+	struct line *line;
+	unsigned int y;
+	int n = 0;
+
+	shl_dlist_for_each(iter, &screen->sb.list) {
+		line = shl_dlist_entry(iter, struct line, list);
+		if (line->size && line->cells[0].ch == (tsm_symbol_t)ch)
+			n++;
+	}
+	for (y = 0; y < screen->size_y; y++)
+		if (screen->lines[y]->cells[0].ch == (tsm_symbol_t)ch)
+			n++;
+	return n;
+}
+
+START_TEST(test_screen_resize_keeps_lines_once)
+{
+	struct tsm_screen *screen;
+	int r;
+
+	r = tsm_screen_new(&screen, NULL, NULL);
+	ck_assert_int_eq(r, 0);
+	tsm_screen_set_max_sb(screen, 100);
+	r = tsm_screen_resize(screen, 10, 6);
+	ck_assert_int_eq(r, 0);
+
+	/* Three lines, with empty lines below the cursor. */
+	write_line(screen, 'A');
+	write_line(screen, 'B');
+	write_line(screen, 'C');
+
+	r = tsm_screen_resize(screen, 10, 4);
+	ck_assert_int_eq(r, 0);
+	ck_assert_uint_eq(tsm_screen_sb_get_line_count(screen), 0);
+	r = tsm_screen_resize(screen, 10, 2);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 10, 6);
+	ck_assert_int_eq(r, 0);
+	ck_assert_int_eq(count_lines(screen, 'A'), 1);
+	ck_assert_int_eq(count_lines(screen, 'B'), 1);
+	ck_assert_int_eq(count_lines(screen, 'C'), 1);
+
+	/* Again, with lines already in scrollback. */
+	write_line(screen, 'D');
+	write_line(screen, 'E');
+	write_line(screen, 'F');
+	write_line(screen, 'G');
+	r = tsm_screen_resize(screen, 10, 3);
+	ck_assert_int_eq(r, 0);
+	r = tsm_screen_resize(screen, 10, 8);
+	ck_assert_int_eq(r, 0);
+	ck_assert_int_eq(count_lines(screen, 'A'), 1);
+	ck_assert_int_eq(count_lines(screen, 'D'), 1);
+	ck_assert_int_eq(count_lines(screen, 'G'), 1);
+
+	tsm_screen_unref(screen);
+	screen = NULL;
+}
+END_TEST
+
+
 TEST_DEFINE_CASE(misc)
 	TEST(test_screen_init)
 	TEST(test_screen_null)
 	TEST(test_screen_resize_alt_colors)
 	TEST(test_screen_sb_get_line_pos)
+	TEST(test_screen_resize_keeps_lines_once)
 TEST_END_CASE
 
 TEST_DEFINE(
